@@ -52,6 +52,7 @@
 #include <QPixmap>
 #include <QRegion>
 #include <QTableWidgetItem>
+#include <QStyledItemDelegate>
 #include <QHeaderView>
 #include <QDateTime>
 #include <QSqlQuery>
@@ -111,6 +112,7 @@
 #include <QSizePolicy>
 #include <QPalette>
 #include <QColor>
+#include <QPointer>
 #include <QListWidget>
 #include <QTreeWidget>
 #include <QSignalBlocker>
@@ -133,6 +135,49 @@ QString proofStorageKey(const QString &taskKey);
 QByteArray normalizedProofImage(const QString &path, QString *error);
 bool prepareRegistrationProof(TaskProto::PrintTask *task, const QString &databaseDir,
                               QString *error);
+}
+
+// 保留单元格自身的状态底色（例如待完成橙色、已完成绿色），选中态只叠加
+// 半透明强调和细边框。Qt 默认的实心高亮会完全盖住这些业务状态颜色。
+class StatusPreservingSelectionDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit StatusPreservingSelectionDelegate(QAbstractItemView *view)
+        : QStyledItemDelegate(view), m_view(view) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        QStyleOptionViewItem base(option);
+        base.state &= ~QStyle::State_Selected;
+        base.state &= ~QStyle::State_HasFocus;
+        QStyledItemDelegate::paint(painter, base, index);
+        if (!selected) return;
+
+        const bool focused = m_view
+            && (m_view->hasFocus() || m_view->viewport()->hasFocus());
+        QColor accent = option.palette.color(QPalette::Highlight);
+        QColor overlay = accent;
+        overlay.setAlpha(focused ? 26 : 10);
+        QColor outline = accent;
+        outline.setAlpha(focused ? 210 : 95);
+
+        painter->save();
+        painter->fillRect(option.rect.adjusted(1, 1, -1, -1), overlay);
+        painter->setPen(QPen(outline, focused ? 1.4 : 1.0));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(option.rect.adjusted(0, 0, -1, -1));
+        painter->restore();
+    }
+
+private:
+    QPointer<QAbstractItemView> m_view;
+};
+
+static void preserveTableStatusOnSelection(QTableWidget *table)
+{
+    if (table) table->setItemDelegate(new StatusPreservingSelectionDelegate(table));
 }
 
 // 可编辑下拉框中的多值标签。QLineEdit 本身只保存正在输入的检索文字，
@@ -1419,6 +1464,35 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         m_tabs->setCurrentIndex(1);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TASK") && m_tabIndexTask >= 0)
         m_tabs->setCurrentIndex(m_tabIndexTask);
+    if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TABLE_SELECTION")
+        && m_tabIndexTask >= 0) {
+        TaskProto::PrintTask pending;
+        pending.taskKey = QStringLiteral("ui-preview-selection-pending");
+        pending.name = QStringLiteral("选中态测试·待完成");
+        pending.department = QStringLiteral("信息技术部");
+        pending.className = QStringLiteral("26计算机");
+        pending.boarding = QStringLiteral("走读");
+        pending.status = QStringLiteral("待打印");
+        pending.submittedAt = TaskProto::nowString();
+        pending.source = QStringLiteral("UI 验收");
+        TaskProto::PrintTask finished = pending;
+        finished.taskKey = QStringLiteral("ui-preview-selection-finished");
+        finished.name = QStringLiteral("选中态测试·已完成");
+        finished.status = QStringLiteral("已完成");
+        finished.finishedAt = TaskProto::nowString();
+        m_db.upsertPrintTask(pending);
+        m_db.upsertPrintTask(finished);
+        m_tabs->setCurrentIndex(m_tabIndexTask);
+        refreshPrintTasks();
+        QTimer::singleShot(100, this, [this] {
+            if (!m_taskTable || m_taskTable->rowCount() == 0) return;
+            m_taskTable->selectRow(0);
+            if (qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TABLE_SELECTION_INACTIVE"))
+                m_taskSearchEdit->setFocus();
+            else
+                m_taskTable->setFocus();
+        });
+    }
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_BADGE_TAG")) {
         if (m_badgeDeptCombo->count() > 0) {
             const QString value = m_badgeDeptCombo->itemData(0).toString();
@@ -2267,6 +2341,7 @@ void MainWindow::buildUi()
 
         // 表格
         m_table = new QTableWidget(0, 8);
+        preserveTableStatusOnSelection(m_table);
         m_table->setHorizontalHeaderLabels({
             QStringLiteral("勾选"),
             QStringLiteral("届数"),
@@ -2413,6 +2488,7 @@ void MainWindow::buildUi()
 
         // 胸卡列表
         m_badgeTable = new QTableWidget(0, 6);
+        preserveTableStatusOnSelection(m_badgeTable);
         m_badgeTable->setHorizontalHeaderLabels({
             QStringLiteral("选"), QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("专业部"), QStringLiteral("性别"), QStringLiteral("走读/住宿")
@@ -2766,6 +2842,7 @@ void MainWindow::buildUi()
 
         // 左侧任务表
         m_taskTable = new QTableWidget(0, 13);
+        preserveTableStatusOnSelection(m_taskTable);
         m_taskTable->setHorizontalHeaderLabels({
             QStringLiteral("勾选"), QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("专业部"), QStringLiteral("走读/住宿"), QStringLiteral("配件"),
@@ -2805,6 +2882,7 @@ void MainWindow::buildUi()
         auto *changeLayout = new QVBoxLayout(changePage);
         changeLayout->setContentsMargins(0, 0, 0, 0);
         m_changeRequestTable = new QTableWidget(0, 9);
+        preserveTableStatusOnSelection(m_changeRequestTable);
         m_changeRequestTable->setHorizontalHeaderLabels({
             QStringLiteral("姓名"), QStringLiteral("变更类型"), QStringLiteral("当前值"),
             QStringLiteral("申请值"), QStringLiteral("专业部"), QStringLiteral("班级"),
@@ -3162,6 +3240,7 @@ void MainWindow::buildUi()
 
         // --- 登记记录表 ---
         m_regTable = new QTableWidget(0, 12);
+        preserveTableStatusOnSelection(m_regTable);
         m_regTable->setObjectName(QStringLiteral("regRecordTable"));
         m_regTable->setHorizontalHeaderLabels({
             QStringLiteral("勾选"), QStringLiteral("姓名"), QStringLiteral("专业部"),
@@ -4633,6 +4712,7 @@ void MainWindow::onImportRoster()
     auto *stagingTabs = new QTabWidget(&dialog);
     auto createStagingTable = [&]() {
         auto *table = new QTableWidget(stagingTabs);
+        preserveTableStatusOnSelection(table);
         table->setColumnCount(10);
         table->setHorizontalHeaderLabels({QStringLiteral("届数"), QStringLiteral("专业部"),
                                           QStringLiteral("班级"), QStringLiteral("姓名"),
