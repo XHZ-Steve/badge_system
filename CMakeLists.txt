@@ -1,0 +1,144 @@
+cmake_minimum_required(VERSION 3.16)
+project(BadgeSystem LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC OFF)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets)
+find_package(ZLIB REQUIRED)
+
+add_executable(BadgeSystem WIN32
+    main.cpp
+    taskproto.h
+    taskproto.cpp
+    dbmanager.h
+    dbmanager.cpp
+    xlsxreader.h
+    xlsxreader.cpp
+    accesscontrolimport.h
+    accesscontrolimport.cpp
+    photoimporter.h
+    photoimporter.cpp
+    rosterimporter.h
+    rosterimporter.cpp
+    rosterstaging.h
+    rosterstaging.cpp
+    badgemaker.h
+    badgemaker.cpp
+    netserver.h
+    netserver.cpp
+    netclient.h
+    netclient.cpp
+    proofuploadserver.h
+    proofuploadserver.cpp
+    tableheaderbehavior.h
+    tableheaderbehavior.cpp
+    mainwindow.h
+    mainwindow.cpp
+    resources.qrc
+)
+
+target_link_libraries(BadgeSystem PRIVATE
+    Qt6::Widgets
+    Qt6::Sql
+    Qt6::Gui
+    Qt6::PrintSupport
+    Qt6::Concurrent
+    Qt6::Network
+    Qt6::Multimedia
+    Qt6::MultimediaWidgets
+    ZLIB::ZLIB
+)
+
+if(WIN32)
+    target_link_libraries(BadgeSystem PRIVATE dwmapi)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(BadgeSystemCoreTests
+        tests/core_tests.cpp
+        taskproto.h
+        taskproto.cpp
+        dbmanager.h
+        dbmanager.cpp
+        accesscontrolimport.h
+        accesscontrolimport.cpp
+        photoimporter.h
+        photoimporter.cpp
+        badgemaker.h
+        badgemaker.cpp
+        rosterimporter.h
+        rosterimporter.cpp
+        rosterstaging.h
+        rosterstaging.cpp
+        xlsxreader.h
+        xlsxreader.cpp
+    )
+    target_include_directories(BadgeSystemCoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(BadgeSystemCoreTests PRIVATE
+        BADGE_SYSTEM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeSystemCoreTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
+    add_test(NAME BadgeSystemCoreTests COMMAND BadgeSystemCoreTests)
+    add_executable(BadgeProofUploadTests
+        tests/proof_upload_server_test.cpp
+        proofuploadserver.h
+        proofuploadserver.cpp
+    )
+    target_include_directories(BadgeProofUploadTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeProofUploadTests PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
+    add_test(NAME BadgeProofUploadTests COMMAND BadgeProofUploadTests)
+    add_executable(BadgeTableHeaderTests
+        tests/table_header_behavior_test.cpp
+        tableheaderbehavior.h
+        tableheaderbehavior.cpp
+    )
+    target_include_directories(BadgeTableHeaderTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeTableHeaderTests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    add_test(NAME BadgeTableHeaderTests COMMAND BadgeTableHeaderTests)
+    set_tests_properties(BadgeTableHeaderTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
+    set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
+        ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")
+    add_test(NAME BadgeSystemRoleStartupRegistration COMMAND BadgeSystem)
+    set_tests_properties(BadgeSystemRoleStartupRegistration PROPERTIES
+        ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-registration.png;BADGE_UI_PREVIEW_ROLE=registration;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")
+endif()
+
+# ===== Windows 部署: 构建后自动把运行库放到 exe 旁, 保证双击即可运行 =====
+if(WIN32)
+    # Qt6_DIR = <prefix>/lib/cmake/Qt6  →  <prefix>/bin
+    get_filename_component(QT_BIN_DIR "${Qt6_DIR}/../../../bin" ABSOLUTE)
+    get_filename_component(MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+
+    add_custom_command(TARGET BadgeSystem POST_BUILD
+        # 1) Qt 运行库 + 插件 + 平台插件
+        COMMAND "${QT_BIN_DIR}/windeployqt.exe" --no-translations --no-opengl-sw
+            "$<TARGET_FILE:BadgeSystem>"
+        # 2) 覆盖为与编译器匹配的 MinGW 运行库 (windeployqt 可能从 PATH 拷错版本)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MINGW_BIN_DIR}/libgcc_s_seh-1.dll"
+            "${MINGW_BIN_DIR}/libstdc++-6.dll"
+            "${MINGW_BIN_DIR}/libwinpthread-1.dll"
+            "$<TARGET_FILE_DIR:BadgeSystem>"
+        # 3) 胸卡背景图 (走读.jpg / 住宿.jpg / 空白.png) 放到 exe 旁 resources/, 预览时加载
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/resources"
+            "$<TARGET_FILE_DIR:BadgeSystem>/resources"
+        COMMENT "Deploying runtime DLLs + resources next to BadgeSystem.exe"
+        VERBATIM)
+
+    # MinGW 套件通常提供静态 libz.a，此时不需要 zlib DLL。
+    # 只在 FindZLIB 实际找到动态库时部署，避免依赖未定义的 ZLIB_ROOT。
+    get_target_property(ZLIB_IMPORTED_LOCATION ZLIB::ZLIB IMPORTED_LOCATION)
+    if(ZLIB_IMPORTED_LOCATION AND ZLIB_IMPORTED_LOCATION MATCHES "\\.dll$")
+        add_custom_command(TARGET BadgeSystem POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ZLIB_IMPORTED_LOCATION}"
+                "$<TARGET_FILE_DIR:BadgeSystem>"
+            VERBATIM)
+    endif()
+endif()

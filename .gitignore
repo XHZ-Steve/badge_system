@@ -1,0 +1,61 @@
+# Qt Creator / CMake build products
+build*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+*.user
+*.user.*
+*.autosave
+
+# Compiled binaries and archives
+*.exe
+*.dll
+*.lib
+*.a
+*.o
+*.obj
+*.pdb
+*.rar
+*.zip
+
+# Runtime configuration and databases
+settings.json
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.backups/
+.proofs/
+.proof-inbox/
+operation_log.txt
+
+# Local student/personnel samples (contain personal data; never version them)
+resources/images/
+resources/花名册/
+resources/人员信息文件示例.xlsx
+
+# Generated previews, exports and test artifacts
+ui-test-screenshots/
+ui-tests/
+*.log
+*.tmp
+*.bak
+
+# Android/Gradle local products
+android-proof-uploader/.gradle/
+android-proof-uploader/**/build/
+android-proof-uploader/manual-build/
+android-proof-uploader/local.properties
+android-proof-uploader/.idea/
+
+# Editors and operating systems
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

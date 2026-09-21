@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/">
+        <file>resources/layers.json</file>
+        <file>resources/payment_qr.png</file>
+    </qresource>
+</RCC>
