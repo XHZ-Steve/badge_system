@@ -2862,6 +2862,15 @@ void MainWindow::buildUi()
         const int taskWidths[] = {44, 90, 115, 120, 82, 130, 75, 140, 105, 150, 105, 80, 135};
         for (int column = 0; column < m_taskTable->columnCount(); ++column)
             m_taskTable->setColumnWidth(column, taskWidths[column]);
+        // 与登记端记录表保持相同的信息阅读顺序；“来源登记端”是管理端独有列，置于末尾。
+        const QList<int> taskVisualOrder = {
+            0, 1, 3, 2, 4, 5, 8, 9, 11, 6, 12, 7, 10
+        };
+        for (int visualIndex = 0; visualIndex < taskVisualOrder.size(); ++visualIndex) {
+            const int currentVisualIndex = taskHeader->visualIndex(taskVisualOrder.at(visualIndex));
+            if (currentVisualIndex != visualIndex)
+                taskHeader->moveSection(currentVisualIndex, visualIndex);
+        }
         m_taskTable->setAlternatingRowColors(true);
         m_taskTable->setSortingEnabled(true);
         m_taskTable->horizontalHeader()->setSectionsClickable(true);
