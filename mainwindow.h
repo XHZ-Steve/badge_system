@@ -213,6 +213,16 @@ private:
     void writeLastLayoutPreset(const QString &name) const;
     QJsonObject currentLayoutSettings(const QString &name = QString()) const;
     bool applyLayoutSettings(const QJsonObject &settings, QString *error = nullptr);
+    void recordTaskUndo(const QString &label,
+                        const QVector<TaskProto::PrintTask> &before,
+                        const QVector<TaskProto::PrintTask> &after,
+                        bool includesPersonHistory = false);
+    bool applyTaskUndoState(const QVector<TaskProto::PrintTask> &target,
+                            const QVector<TaskProto::PrintTask> &opposite,
+                            const QMap<QString, QByteArray> &proofData);
+    qint64 currentPersonHistoryTime(bool *canUndo = nullptr) const;
+    void refreshAfterLocalUndo();
+    void invalidatePersonCoupledTaskUndo();
 
     DbManager m_db;
     BadgeMaker m_maker;
@@ -232,6 +242,18 @@ private:
     int m_editFocusField = -1;  // 双击编辑时自动聚焦的字段(人员表列号, -1=不聚焦)
     QSet<QString> m_pendingBadgeNames; // 人员→胸卡联动: 待勾选学生姓名(按姓名匹配, 比 id 更可靠)
     int m_pendingBadgeFocusId = 0;      // 编辑后异步刷新完成时定位的学生 ID
+
+    struct TaskUndoCommand {
+        QString label;
+        QVector<TaskProto::PrintTask> before;
+        QVector<TaskProto::PrintTask> after;
+        QMap<QString, QByteArray> proofData;
+        qint64 timestamp = 0;
+        bool includesPersonHistory = false;
+    };
+    QVector<TaskUndoCommand> m_taskUndoStack;
+    QVector<TaskUndoCommand> m_taskRedoStack;
+    QVector<int> m_redoDomainOrder; // 0=人员时间线, 1=本地任务命令
 
     // 设置项
     int m_themeMode = 2;     // 0=亮色 1=暗色 2=跟随系统

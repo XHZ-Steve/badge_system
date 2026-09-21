@@ -315,6 +315,15 @@ public:
         m_toggle->setArrowType(Qt::DownArrow);
         m_toggle->setCursor(Qt::PointingHandCursor);
         m_toggle->setToolTip(QStringLiteral("收起"));
+        m_animation = new QPropertyAnimation(this, "maximumHeight", this);
+        m_animation->setDuration(240);
+        m_animation->setEasingCurve(QEasingCurve::InOutCubic);
+        connect(m_animation, &QPropertyAnimation::finished, this, [this] {
+            const bool expanded = m_toggle->isChecked();
+            setContentVisible(expanded);
+            if (expanded) setMaximumHeight(QWIDGETSIZE_MAX);
+            updateGeometry();
+        });
         connect(m_toggle, &QToolButton::toggled, this, [this](bool expanded) {
             setExpanded(expanded);
         });
@@ -334,15 +343,30 @@ private:
     {
         m_toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
         m_toggle->setToolTip(expanded ? QStringLiteral("收起") : QStringLiteral("展开"));
+        m_animation->stop();
+        const int startHeight = qMax(28, height());
+        int targetHeight = 28;
+        if (expanded) {
+            setContentVisible(true);
+            setMaximumHeight(QWIDGETSIZE_MAX);
+            targetHeight = qMax(48, sizeHint().height());
+        }
+        setMaximumHeight(startHeight);
+        m_animation->setStartValue(startHeight);
+        m_animation->setEndValue(targetHeight);
+        m_animation->start();
+    }
+
+    void setContentVisible(bool visible)
+    {
         const auto children = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
         for (QWidget *child : children) {
-            if (child != m_toggle) child->setVisible(expanded);
+            if (child != m_toggle) child->setVisible(visible);
         }
-        setMaximumHeight(expanded ? QWIDGETSIZE_MAX : 28);
-        updateGeometry();
     }
 
     QToolButton *m_toggle = nullptr;
+    QPropertyAnimation *m_animation = nullptr;
 };
 
 static bool matchesAnyTag(const QString &value, const QStringList &tags)
@@ -2963,7 +2987,7 @@ void MainWindow::buildUi()
         form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
         m_regDeptCombo = new QComboBox;
-        m_regDeptCombo->setMinimumWidth(300);
+        m_regDeptCombo->setMinimumWidth(420);
         m_regDeptCombo->setMaximumWidth(620);
         m_regDeptCombo->setMinimumHeight(32);
         enableComboFilter(m_regDeptCombo);
@@ -2971,7 +2995,7 @@ void MainWindow::buildUi()
         m_regDeptCombo->setCurrentIndex(-1);
         m_regDeptCombo->clearEditText();
         m_regClassCombo = new QComboBox;
-        m_regClassCombo->setMinimumWidth(300);
+        m_regClassCombo->setMinimumWidth(420);
         m_regClassCombo->setMaximumWidth(620);
         m_regClassCombo->setMinimumHeight(32);
         enableComboFilter(m_regClassCombo);
@@ -3037,14 +3061,16 @@ void MainWindow::buildUi()
         auto *newClassLayout = new QHBoxLayout(m_regNewClassRow);
         newClassLayout->setContentsMargins(0, 0, 0, 0);
         m_regNewClassCombo = new QComboBox;
-        m_regNewClassCombo->setMinimumWidth(300);
+        m_regNewClassCombo->setMinimumWidth(420);
         m_regNewClassCombo->setMaximumWidth(620);
         m_regNewClassCombo->setMinimumHeight(32);
+        m_regNewClassCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         enableComboFilter(m_regNewClassCombo);
         m_regNewClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入新班级"));
         m_regNewClassCombo->setCurrentIndex(-1);
         m_regNewClassCombo->clearEditText();
         newClassLayout->addWidget(m_regNewClassCombo, 1);
+        newClassLayout->addStretch(0);
         m_regNewClassLabel = new QLabel(QStringLiteral("新班级*:"));
         form->addRow(m_regNewClassLabel, m_regNewClassRow);
         m_regNewClassLabel->hide();
@@ -3578,9 +3604,9 @@ void MainWindow::buildUi()
     makeMenuAction(fileMenu, QStringLiteral("退出"), QKeySequence::Quit, [this] { close(); });
 
     QMenu *editMenu = appMenuBar->addMenu(QStringLiteral("编辑"));
-    makeMenuAction(editMenu, QStringLiteral("撤回人员操作"), QKeySequence::Undo,
+    makeMenuAction(editMenu, QStringLiteral("撤销上一次本地操作"), QKeySequence::Undo,
                    [this] { onUndoPersonnel(); });
-    makeMenuAction(editMenu, QStringLiteral("恢复人员操作"), QKeySequence::Redo,
+    makeMenuAction(editMenu, QStringLiteral("重做上一次本地操作"), QKeySequence::Redo,
                    [this] { onRedoPersonnel(); });
     editMenu->addSeparator();
     makeMenuAction(editMenu, QStringLiteral("添加人员…"), QKeySequence(QStringLiteral("Ctrl+N")),
@@ -3642,7 +3668,7 @@ void MainWindow::buildUi()
     QMenu *helpMenu = appMenuBar->addMenu(QStringLiteral("帮助"));
     makeMenuAction(helpMenu, QStringLiteral("快捷键说明"), {}, [this] {
         QMessageBox::information(this, QStringLiteral("快捷键说明"),
-            QStringLiteral("Ctrl+Z  撤回人员操作\nCtrl+Y  恢复人员操作\n"
+            QStringLiteral("Ctrl+Z  撤销最近本地操作\nCtrl+Y  重做最近本地操作\n"
                            "Ctrl+Shift+I / Ctrl+Shift+E  导入 / 导出 Excel\n"
                            "Ctrl+N / Ctrl+E / Delete  添加 / 编辑 / 删除\n"
                            "F5  刷新数据\nCtrl+F  聚焦当前页面搜索框\n"
@@ -3675,42 +3701,174 @@ void MainWindow::buildUi()
 }
 
 // ========== TAB1 人员管理 ==========
-void MainWindow::onUndoPersonnel()
+void MainWindow::recordTaskUndo(const QString &label,
+                                const QVector<TaskProto::PrintTask> &before,
+                                const QVector<TaskProto::PrintTask> &after,
+                                bool includesPersonHistory)
 {
-    if (m_role != 0) {
-        showTempStatus(QStringLiteral("登记端没有可撤回的人员数据库操作"));
-        return;
+    TaskUndoCommand command;
+    command.label = label;
+    command.before = before;
+    command.after = after;
+    command.timestamp = QDateTime::currentMSecsSinceEpoch();
+    command.includesPersonHistory = includesPersonHistory;
+    const auto captureProofs = [&command](const QVector<TaskProto::PrintTask> &tasks) {
+        for (const TaskProto::PrintTask &task : tasks) {
+            const QString path = QDir::cleanPath(task.proofPath);
+            if (path.isEmpty() || command.proofData.contains(path)) continue;
+            QFile file(path);
+            if (file.open(QIODevice::ReadOnly)) command.proofData.insert(path, file.readAll());
+        }
+    };
+    captureProofs(before);
+    captureProofs(after);
+    m_taskUndoStack.append(command);
+    if (m_taskUndoStack.size() > 100) m_taskUndoStack.removeFirst();
+    m_taskRedoStack.clear();
+    m_redoDomainOrder.clear();
+}
+
+bool MainWindow::applyTaskUndoState(const QVector<TaskProto::PrintTask> &target,
+                                    const QVector<TaskProto::PrintTask> &opposite,
+                                    const QMap<QString, QByteArray> &proofData)
+{
+    QMap<QString, TaskProto::PrintTask> targetByKey;
+    QMap<QString, TaskProto::PrintTask> oppositeByKey;
+    for (const auto &task : target) targetByKey.insert(task.taskKey, task);
+    for (const auto &task : opposite) oppositeByKey.insert(task.taskKey, task);
+
+    bool ok = true;
+    for (auto it = oppositeByKey.cbegin(); it != oppositeByKey.cend(); ++it) {
+        if (targetByKey.contains(it.key())) continue;
+        const TaskProto::PrintTask existing = m_db.printTask(it.key());
+        if (!existing.taskKey.isEmpty() && !m_db.deletePrintTask(it.key())) ok = false;
+        deleteManagedProofImage(existing.proofPath);
     }
-    if (!m_db.undoPersonHistory()) {
-        showTempStatus(m_db.lastError());
-        return;
+    for (auto it = targetByKey.cbegin(); it != targetByKey.cend(); ++it) {
+        const TaskProto::PrintTask &task = it.value();
+        if (!task.proofPath.isEmpty() && proofData.contains(QDir::cleanPath(task.proofPath))
+            && !QFileInfo::exists(task.proofPath)) {
+            QDir().mkpath(QFileInfo(task.proofPath).absolutePath());
+            QFile proof(task.proofPath);
+            const QByteArray data = proofData.value(QDir::cleanPath(task.proofPath));
+            if (!proof.open(QIODevice::WriteOnly) || proof.write(data) != data.size())
+                ok = false;
+        }
+        if (!m_db.upsertPrintTask(task)
+            || !m_db.updatePrintTaskStatus(task.taskKey, task.status, task.finishedAt))
+            ok = false;
     }
+    return ok;
+}
+
+qint64 MainWindow::currentPersonHistoryTime(bool *canUndo) const
+{
+    if (canUndo) *canUndo = false;
+    for (const PersonHistoryPoint &point : m_db.personHistory()) {
+        if (!point.current) continue;
+        if (canUndo) *canUndo = point.parentId > 0 && point.action != QStringLiteral("baseline");
+        QDateTime time = QDateTime::fromString(point.createdAt, Qt::ISODateWithMs);
+        if (!time.isValid()) time = QDateTime::fromString(point.createdAt, Qt::ISODate);
+        return time.isValid() ? time.toMSecsSinceEpoch() : 0;
+    }
+    return 0;
+}
+
+void MainWindow::refreshAfterLocalUndo()
+{
     onRefresh();
     refreshFilters();
     refreshBadgeList();
     refreshPrintTasks();
+    refreshRegRecords();
     updateStatus();
-    showTempStatus(QStringLiteral("已撤回上一次人员操作 · Ctrl+Y 可恢复"));
-    logOperation(QStringLiteral("快捷键撤回人员操作"));
+}
+
+void MainWindow::invalidatePersonCoupledTaskUndo()
+{
+    // 手动操作还原点会改变人员时间线的父子关系。只丢弃依赖该时间线的复合命令，
+    // 纯打印/登记任务命令仍可撤销；统一重做顺序必须清空以免引用失效命令。
+    m_taskUndoStack.erase(std::remove_if(m_taskUndoStack.begin(), m_taskUndoStack.end(),
+                                         [](const TaskUndoCommand &command) {
+                                             return command.includesPersonHistory;
+                                         }),
+                          m_taskUndoStack.end());
+    m_taskRedoStack.erase(std::remove_if(m_taskRedoStack.begin(), m_taskRedoStack.end(),
+                                         [](const TaskUndoCommand &command) {
+                                             return command.includesPersonHistory;
+                                         }),
+                          m_taskRedoStack.end());
+    m_redoDomainOrder.clear();
+}
+
+void MainWindow::onUndoPersonnel()
+{
+    bool canUndoPerson = false;
+    const qint64 personTime = m_role == 0 ? currentPersonHistoryTime(&canUndoPerson) : 0;
+    const bool undoTask = !m_taskUndoStack.isEmpty()
+        && (!canUndoPerson || m_taskUndoStack.constLast().timestamp >= personTime);
+    if (undoTask) {
+        const TaskUndoCommand command = m_taskUndoStack.takeLast();
+        bool ok = !command.includesPersonHistory || m_db.undoPersonHistory();
+        if (ok && !applyTaskUndoState(command.before, command.after, command.proofData)) {
+            if (command.includesPersonHistory) m_db.redoPersonHistory();
+            ok = false;
+        }
+        if (!ok) {
+            m_taskUndoStack.append(command);
+            showTempStatus(QStringLiteral("撤销失败：%1").arg(m_db.lastError()));
+            return;
+        }
+        m_taskRedoStack.append(command);
+        m_redoDomainOrder.append(1);
+        refreshAfterLocalUndo();
+        showTempStatus(QStringLiteral("已撤销：%1 · Ctrl+Y 可重做").arg(command.label));
+        logOperation(QStringLiteral("撤销本地任务操作"), command.label);
+        return;
+    }
+    if (m_role == 0 && canUndoPerson && m_db.undoPersonHistory()) {
+        m_redoDomainOrder.append(0);
+        refreshAfterLocalUndo();
+        showTempStatus(QStringLiteral("已撤销上一次人员操作 · Ctrl+Y 可重做"));
+        logOperation(QStringLiteral("快捷键撤销人员操作"));
+        return;
+    }
+    showTempStatus(QStringLiteral("没有可撤销的本地操作"));
 }
 
 void MainWindow::onRedoPersonnel()
 {
-    if (m_role != 0) {
-        showTempStatus(QStringLiteral("登记端没有可恢复的人员数据库操作"));
+    if (m_redoDomainOrder.isEmpty()) {
+        showTempStatus(QStringLiteral("没有可重做的本地操作"));
         return;
     }
-    if (!m_db.redoPersonHistory()) {
-        showTempStatus(m_db.lastError());
+    const int domain = m_redoDomainOrder.takeLast();
+    if (domain == 1 && !m_taskRedoStack.isEmpty()) {
+        const TaskUndoCommand command = m_taskRedoStack.takeLast();
+        bool ok = !command.includesPersonHistory || m_db.redoPersonHistory();
+        if (ok && !applyTaskUndoState(command.after, command.before, command.proofData)) {
+            if (command.includesPersonHistory) m_db.undoPersonHistory();
+            ok = false;
+        }
+        if (!ok) {
+            m_taskRedoStack.append(command);
+            m_redoDomainOrder.append(domain);
+            showTempStatus(QStringLiteral("重做失败：%1").arg(m_db.lastError()));
+            return;
+        }
+        m_taskUndoStack.append(command);
+        refreshAfterLocalUndo();
+        showTempStatus(QStringLiteral("已重做：%1").arg(command.label));
+        logOperation(QStringLiteral("重做本地任务操作"), command.label);
         return;
     }
-    onRefresh();
-    refreshFilters();
-    refreshBadgeList();
-    refreshPrintTasks();
-    updateStatus();
-    showTempStatus(QStringLiteral("已恢复人员操作"));
-    logOperation(QStringLiteral("快捷键恢复人员操作"));
+    if (domain == 0 && m_role == 0 && m_db.redoPersonHistory()) {
+        refreshAfterLocalUndo();
+        showTempStatus(QStringLiteral("已重做人员操作"));
+        logOperation(QStringLiteral("快捷键重做人员操作"));
+        return;
+    }
+    showTempStatus(QStringLiteral("时间线已变化，该操作无法重做"));
 }
 
 static void fillRow(QTableWidget *t, int row, const Student &s, bool withCheckbox = false)
@@ -6823,6 +6981,7 @@ void MainWindow::onRestorePoints()
             QMessageBox::critical(&dialog, QStringLiteral("还原失败"), m_db.lastError());
             return;
         }
+        invalidatePersonCoupledTaskUndo();
         refreshAll();
         reload();
         logOperation(QStringLiteral("还原人员时间点"), QStringLiteral("节点 #%1，新支线").arg(id));
@@ -6844,6 +7003,7 @@ void MainWindow::onRestorePoints()
             QMessageBox::critical(&dialog, QStringLiteral("撤回失败"), m_db.lastError());
             return;
         }
+        invalidatePersonCoupledTaskUndo();
         refreshAll();
         reload();
         logOperation(QStringLiteral("撤回人员操作"), QStringLiteral("节点 #%1").arg(id));
@@ -6882,6 +7042,7 @@ void MainWindow::onRestorePoints()
                                 : range ? m_db.deletePersonHistoryTo(id)
                                         : m_db.deletePersonHistoryNode(id);
         if (!ok) { QMessageBox::critical(&dialog, QStringLiteral("删除失败"), m_db.lastError()); return; }
+        invalidatePersonCoupledTaskUndo();
         refreshAll(); reload();
         logOperation(subtree ? QStringLiteral("删除还原点子树")
                              : range ? QStringLiteral("删除后续还原点")
@@ -6895,6 +7056,7 @@ void MainWindow::onRestorePoints()
         if (!m_db.deletePersonHistoryBranch(branchId)) {
             QMessageBox::critical(&dialog, QStringLiteral("删除失败"), m_db.lastError()); return;
         }
+        invalidatePersonCoupledTaskUndo();
         refreshAll(); reload();
         logOperation(QStringLiteral("删除人员时间支线"), branchId);
     };
@@ -9883,6 +10045,7 @@ void MainWindow::onApproveChangeRequest()
     const auto *item = row >= 0 ? m_changeRequestTable->item(row, 0) : nullptr;
     if (!item) return;
     TaskProto::PrintTask task = m_db.printTask(item->data(Qt::UserRole).toString());
+    const TaskProto::PrintTask originalTask = task;
     Student student = task.studentId > 0 ? m_db.get(task.studentId) : Student{};
     if (task.taskKey.isEmpty() || student.id <= 0) {
         QMessageBox::warning(this, QStringLiteral("无法审核"),
@@ -9919,6 +10082,10 @@ void MainWindow::onApproveChangeRequest()
     task.boarding = student.boarding;
     m_db.upsertPrintTask(task);
     m_db.updatePrintTaskStatus(task.taskKey, QStringLiteral("待打印"));
+    const TaskProto::PrintTask approvedTask = m_db.printTask(task.taskKey);
+    if (!approvedTask.taskKey.isEmpty())
+        recordTaskUndo(QStringLiteral("批准人员信息变更"),
+                       {originalTask}, {approvedTask}, true);
     if (!task.slaveId.isEmpty() && m_netServer)
         m_netServer->pushToSlave(task.slaveId,
                                  TaskProto::makeTaskStatus(task.taskKey, QStringLiteral("待打印"), QString()));
@@ -9940,6 +10107,9 @@ void MainWindow::onRejectChangeRequest()
                               QStringLiteral("确认驳回“%1”的变更申请？").arg(task.name))
         != QMessageBox::Yes) return;
     m_db.updatePrintTaskStatus(task.taskKey, QStringLiteral("审核驳回"));
+    const TaskProto::PrintTask rejected = m_db.printTask(task.taskKey);
+    if (!rejected.taskKey.isEmpty())
+        recordTaskUndo(QStringLiteral("驳回人员变更申请"), {task}, {rejected});
     if (!task.slaveId.isEmpty() && m_netServer)
         m_netServer->pushToSlave(task.slaveId,
                                  TaskProto::makeTaskStatus(task.taskKey, QStringLiteral("审核驳回"), QString()));
@@ -10128,6 +10298,7 @@ void MainWindow::editPrintTaskStudent(const QString &taskKey, int focusField)
 {
     TaskProto::PrintTask task = m_db.printTask(taskKey);
     if (task.taskKey.isEmpty()) return;
+    const TaskProto::PrintTask originalTask = task;
 
     Student source;
     source.name = task.name;
@@ -10166,12 +10337,17 @@ void MainWindow::editPrintTaskStudent(const QString &taskKey, int focusField)
         QMessageBox::warning(this, QStringLiteral("修改失败"), m_db.lastError());
         return;
     }
+    bool personHistoryAdded = false;
     if (linkedStudentId > 0) {
         edited.id = linkedStudentId;
-        m_db.updateOne(edited);
+        personHistoryAdded = m_db.updateOne(edited);
         onRefresh();
         refreshBadgeList();
     }
+    const TaskProto::PrintTask savedTask = m_db.printTask(task.taskKey);
+    if (!savedTask.taskKey.isEmpty())
+        recordTaskUndo(QStringLiteral("编辑打印任务人员信息"),
+                       {originalTask}, {savedTask}, personHistoryAdded);
     refreshPrintTasks();
     logOperation(QStringLiteral("编辑打印任务人员信息"),
                  QStringLiteral("%1 %2 %3").arg(task.name, task.className, task.boarding));
@@ -10211,9 +10387,11 @@ void MainWindow::onDeleteTasks()
                               QStringLiteral("删除 %1 个任务? (不影响人员数据库)").arg(tasks.size()))
         != QMessageBox::Yes)
         return;
-    for (const auto &t : tasks) {
-        if (m_db.deletePrintTask(t.taskKey)) deleteManagedProofImage(t.proofPath);
-    }
+    QVector<TaskProto::PrintTask> deleted;
+    for (const auto &t : tasks)
+        if (m_db.deletePrintTask(t.taskKey)) deleted.append(t);
+    if (!deleted.isEmpty()) recordTaskUndo(QStringLiteral("删除打印任务"), deleted, {});
+    for (const auto &t : std::as_const(deleted)) deleteManagedProofImage(t.proofPath);
     refreshPrintTasks();
     logOperation(QStringLiteral("删除打印任务"), QStringLiteral("%1 个").arg(tasks.size()));
 }
@@ -10229,6 +10407,13 @@ void MainWindow::markTasksFinished(const QVector<TaskProto::PrintTask> &tasks, b
                                      TaskProto::makeTaskStatus(t.taskKey, QStringLiteral("已完成"), now));
         }
     }
+    QVector<TaskProto::PrintTask> completed;
+    for (const auto &task : tasks) {
+        const TaskProto::PrintTask stored = m_db.printTask(task.taskKey);
+        if (!stored.taskKey.isEmpty()) completed.append(stored);
+    }
+    if (!completed.isEmpty())
+        recordTaskUndo(QStringLiteral("标记任务已完成"), tasks, completed);
     refreshPrintTasks();
 }
 
@@ -11159,11 +11344,16 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
         ? (online ? QStringLiteral("已提交") : QStringLiteral("待打印"))
         : QStringLiteral("待付款");
     QVector<TaskProto::PrintTask> localDuplicates;
+    QVector<TaskProto::PrintTask> undoBefore;
+    const TaskProto::PrintTask priorSameTask = m_db.printTask(task.taskKey);
+    if (!priorSameTask.taskKey.isEmpty()) undoBefore.append(priorSameTask);
     if (task.studentId > 0) {
         for (const TaskProto::PrintTask &existing : m_db.printTasks()) {
             if (existing.studentId == task.studentId && existing.taskKey != task.taskKey
-                && existing.status != QStringLiteral("已完成"))
+                && existing.status != QStringLiteral("已完成")) {
                 localDuplicates.append(existing);
+                undoBefore.append(existing);
+            }
         }
     }
     if (!m_db.upsertPrintTask(task)) {
@@ -11171,10 +11361,18 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
                              QStringLiteral("登记记录未保存：%1").arg(m_db.lastError()));
         return false;
     }
-    for (const TaskProto::PrintTask &old : std::as_const(localDuplicates)) {
-        if (m_db.deletePrintTask(old.taskKey)) deleteManagedProofImage(old.proofPath);
-    }
+    QVector<TaskProto::PrintTask> removedDuplicates;
+    for (const TaskProto::PrintTask &old : std::as_const(localDuplicates))
+        if (m_db.deletePrintTask(old.taskKey)) removedDuplicates.append(old);
     m_db.updatePrintTaskStatus(task.taskKey, task.status, task.finishedAt);
+    const TaskProto::PrintTask savedTask = m_db.printTask(task.taskKey);
+    if (!savedTask.taskKey.isEmpty())
+        recordTaskUndo(priorSameTask.taskKey.isEmpty()
+                           ? QStringLiteral("新建登记任务")
+                           : QStringLiteral("更新登记任务"),
+                       undoBefore, {savedTask});
+    for (const TaskProto::PrintTask &old : std::as_const(removedDuplicates))
+        deleteManagedProofImage(old.proofPath);
     if (task.paid && online) m_netClient->sendSubmitTask(task);
 
     refreshRegRecords();
@@ -11381,6 +11579,7 @@ void MainWindow::onImportRegistrations()
 
     int imported = 0;
     int skipped = 0;
+    QVector<TaskProto::PrintTask> importedTasks;
     for (const auto &s : list) {
         TaskProto::PrintTask t;
         t.taskKey = TaskProto::newTaskKey();
@@ -11419,9 +11618,15 @@ void MainWindow::onImportRegistrations()
         t.slaveId = m_slaveId;
         t.source = m_slaveName;
         t.submittedAt = TaskProto::nowString();
-        if (m_db.upsertPrintTask(t)) ++imported;
+        if (m_db.upsertPrintTask(t)) {
+            ++imported;
+            importedTasks.append(m_db.printTask(t.taskKey));
+        }
         else ++skipped;
     }
+
+    if (!importedTasks.isEmpty())
+        recordTaskUndo(QStringLiteral("导入登记任务"), {}, importedTasks);
 
     refreshRegRecords();
     logOperation(QStringLiteral("导入登记"),
@@ -11461,9 +11666,11 @@ void MainWindow::onDeleteRegRecords()
     if (QMessageBox::question(this, QStringLiteral("确认"),
                               QStringLiteral("删除 %1 条本机登记记录?").arg(sel.size())) != QMessageBox::Yes)
         return;
-    for (const auto &t : sel) {
-        if (m_db.deletePrintTask(t.taskKey)) deleteManagedProofImage(t.proofPath);
-    }
+    QVector<TaskProto::PrintTask> deleted;
+    for (const auto &t : sel)
+        if (m_db.deletePrintTask(t.taskKey)) deleted.append(t);
+    if (!deleted.isEmpty()) recordTaskUndo(QStringLiteral("删除登记任务"), deleted, {});
+    for (const auto &t : std::as_const(deleted)) deleteManagedProofImage(t.proofPath);
     refreshRegRecords();
     logOperation(QStringLiteral("删除登记记录"), QStringLiteral("%1 条").arg(sel.size()));
 }
