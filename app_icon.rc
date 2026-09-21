@@ -1,0 +1,2 @@
+#define IDI_BADGE_SYSTEM_ICON 101
+IDI_BADGE_SYSTEM_ICON ICON DISCARDABLE "resources/app-icon/badge-system.ico"

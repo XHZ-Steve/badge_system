@@ -2,5 +2,6 @@
     <qresource prefix="/">
         <file>resources/layers.json</file>
         <file>resources/payment_qr.png</file>
+        <file>resources/app-icon/badge-system-icon.png</file>
     </qresource>
 </RCC>

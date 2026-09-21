@@ -3,12 +3,14 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QTimer>
+#include <QIcon>
 
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
     a.setApplicationName(QStringLiteral("BadgeSystem"));
     a.setOrganizationName(QStringLiteral("BadgeMaker"));
+    a.setWindowIcon(QIcon(QStringLiteral(":/resources/app-icon/badge-system-icon.png")));
     MainWindow w;
     if (!w.startupAllowed()) return 0;
     w.show();

@@ -10,6 +10,18 @@ set(CMAKE_AUTOUIC OFF)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets)
 find_package(ZLIB REQUIRED)
 
+# Keep the Windows resource compiler in the same MinGW toolchain as C++.
+# A different windres found earlier on PATH can fail while preprocessing Qt's flags.
+if(WIN32 AND MINGW)
+    get_filename_component(BADGE_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(BADGE_WINDRES "${BADGE_MINGW_BIN_DIR}/windres.exe")
+    if(EXISTS "${BADGE_WINDRES}")
+        set(CMAKE_RC_COMPILER "${BADGE_WINDRES}" CACHE FILEPATH
+            "Resource compiler matching the active MinGW toolchain" FORCE)
+    endif()
+    enable_language(RC)
+endif()
+
 add_executable(BadgeSystem WIN32
     main.cpp
     taskproto.h
@@ -40,6 +52,10 @@ add_executable(BadgeSystem WIN32
     mainwindow.cpp
     resources.qrc
 )
+
+if(WIN32)
+    target_sources(BadgeSystem PRIVATE app_icon.rc)
+endif()
 
 target_link_libraries(BadgeSystem PRIVATE
     Qt6::Widgets
