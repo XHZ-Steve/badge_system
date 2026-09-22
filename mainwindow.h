@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QMap>
 #include <QIcon>
+#include <QCache>
 #include <memory>
 #include "dbmanager.h"
 #include "badgemaker.h"
@@ -35,6 +36,7 @@ class QLockFile;
 class BadgeTransformPreview;
 class BadgeZoomOverlay;
 class ProofUploadServer;
+template <typename T> class QFutureWatcher;
 
 #include <functional>
 
@@ -110,6 +112,9 @@ private slots:
     void updateSearchHint();                           // 按数据库额外字段动态更新搜索提示
     void showPhotoHoverPreview(const QString &path, const QPoint &globalPos);
     void hidePhotoHoverPreview();
+    void startPhotoHoverLoad();
+    void displayPhotoHoverImage(const QString &cacheKey, const QImage &image);
+    void positionPhotoHoverPreview(const QPoint &globalPos);
     void updatePhotoHoverTarget(QTableWidgetItem *item, const QPoint &globalPos);
     void setPhotoHoverUnderline(bool underline);
     void captureProofWithCamera();
@@ -311,9 +316,13 @@ private:
     QTableWidget *m_table = nullptr;
     QLabel *m_photoHoverPreview = nullptr;
     QString m_photoHoverPath;
-    QImage m_photoHoverSource;
     int m_photoHoverWidth = 260;
-    int m_photoHoverRenderedWidth = 0;
+    QCache<QString, QImage> m_photoHoverCache;
+    QTimer m_photoHoverLoadTimer;
+    QFutureWatcher<QImage> *m_photoHoverLoadWatcher = nullptr;
+    QString m_photoHoverRequestedKey;
+    QString m_photoHoverLoadingKey;
+    QString m_photoHoverRenderedKey;
     QTableWidgetItem *m_hoveredPhotoItem = nullptr;
     QPoint m_photoHoverGlobalPos;
     QTimer m_photoHoverHintTimer;

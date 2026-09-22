@@ -47,6 +47,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QImage>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -1684,7 +1685,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             const auto *item = row >= 0 && column == proofColumn
                 ? t->item(row, proofColumn) : nullptr;
             const QString path = item ? item->data(Qt::UserRole).toString() : QString();
-            if (!path.isEmpty() && QFileInfo::exists(path))
+            if (!path.isEmpty())
                 showPhotoHoverPreview(path, t->viewport()->mapToGlobal(mouseEvent->pos()));
             else
                 hidePhotoHoverPreview();
@@ -1717,10 +1718,10 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             const auto *item = row >= 0 && column == 7 ? m_table->item(row, 7) : nullptr;
             const QString path = item ? item->text().trimmed() : QString();
             if (wheelEvent->modifiers().testFlag(Qt::ControlModifier)
-                && !path.isEmpty() && QFileInfo::exists(path)) {
+                && !path.isEmpty()) {
                 const int direction = wheelEvent->angleDelta().y() >= 0 ? 1 : -1;
                 m_photoHoverWidth = qBound(120, m_photoHoverWidth + direction * 40, 640);
-                m_photoHoverRenderedWidth = 0;
+                m_photoHoverRenderedKey.clear();
                 showPhotoHoverPreview(path, m_table->viewport()->mapToGlobal(position));
                 return true;
             }
@@ -1731,7 +1732,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             const int column = m_table->columnAt(mouseEvent->pos().x());
             const auto *item = row >= 0 && column == 7 ? m_table->item(row, 7) : nullptr;
             const QString path = item ? item->text().trimmed() : QString();
-            if (!path.isEmpty() && QFileInfo::exists(path)) {
+            if (!path.isEmpty()) {
                 updatePhotoHoverTarget(const_cast<QTableWidgetItem *>(item),
                                        m_table->viewport()->mapToGlobal(mouseEvent->pos()));
                 showPhotoHoverPreview(path, m_table->viewport()->mapToGlobal(mouseEvent->pos()));
@@ -1811,25 +1812,79 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
 void MainWindow::showPhotoHoverPreview(const QString &path, const QPoint &globalPos)
 {
     if (!m_photoHoverPreview) return;
-    if (m_photoHoverPath != path) {
-        m_photoHoverSource = QImage(path);
-        if (m_photoHoverSource.isNull()) {
-            hidePhotoHoverPreview();
-            return;
-        }
-        m_photoHoverPath = path;
-        m_photoHoverRenderedWidth = 0;
-    }
-    if (m_photoHoverRenderedWidth != m_photoHoverWidth) {
-        const QImage scaled = m_photoHoverSource.scaled(m_photoHoverWidth,
-                                                        qRound(m_photoHoverWidth * 1.25),
-                                                        Qt::KeepAspectRatio,
-                                                        Qt::SmoothTransformation);
-        m_photoHoverPreview->setPixmap(QPixmap::fromImage(scaled));
-        m_photoHoverPreview->adjustSize();
-        m_photoHoverRenderedWidth = m_photoHoverWidth;
+    const QString normalizedPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef Q_OS_WIN
+    const QString pathKey = normalizedPath.toLower();
+#else
+    const QString pathKey = normalizedPath;
+#endif
+    const QString cacheKey = QStringLiteral("%1|%2").arg(pathKey).arg(m_photoHoverWidth);
+    m_photoHoverGlobalPos = globalPos;
+    positionPhotoHoverPreview(globalPos);
+
+    if (const QImage *cached = m_photoHoverCache.object(cacheKey)) {
+        m_photoHoverPath = normalizedPath;
+        m_photoHoverRequestedKey = cacheKey;
+        m_photoHoverLoadTimer.stop();
+        displayPhotoHoverImage(cacheKey, *cached);
+        return;
     }
 
+    // 鼠标在同一个单元格内移动时只更新浮窗位置，不反复重启解码。
+    if (m_photoHoverRequestedKey == cacheKey) return;
+    m_photoHoverPath = normalizedPath;
+    m_photoHoverRequestedKey = cacheKey;
+    m_photoHoverRenderedKey.clear();
+    m_photoHoverPreview->hide(); // 不让上一张照片短暂冒充当前悬停项。
+    m_photoHoverLoadTimer.start(45); // 快速掠过多行时只读取最后停留的照片。
+}
+
+void MainWindow::startPhotoHoverLoad()
+{
+    if (!m_photoHoverLoadWatcher || m_photoHoverRequestedKey.isEmpty()) return;
+    if (m_photoHoverLoadWatcher->isRunning()) return; // 串行解码，避免磁盘和线程池拥塞。
+    if (const QImage *cached = m_photoHoverCache.object(m_photoHoverRequestedKey)) {
+        displayPhotoHoverImage(m_photoHoverRequestedKey, *cached);
+        return;
+    }
+
+    const QString path = m_photoHoverPath;
+    const int width = m_photoHoverWidth;
+    m_photoHoverLoadingKey = m_photoHoverRequestedKey;
+    m_photoHoverLoadWatcher->setFuture(QtConcurrent::run([path, width] {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const QSize target(width, qRound(width * 1.25));
+        const QSize sourceSize = reader.size();
+        if (sourceSize.isValid()) {
+            const QSize decodeSize = sourceSize.scaled(target, Qt::KeepAspectRatio);
+            if (decodeSize.width() < sourceSize.width() || decodeSize.height() < sourceSize.height())
+                reader.setScaledSize(decodeSize); // JPEG 等格式直接按预览尺寸解码，避免先读巨幅原图。
+        }
+        QImage image = reader.read();
+        if (!image.isNull()
+            && (image.width() > target.width() || image.height() > target.height()))
+            image = image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        return image;
+    }));
+}
+
+void MainWindow::displayPhotoHoverImage(const QString &cacheKey, const QImage &image)
+{
+    if (!m_photoHoverPreview || image.isNull() || cacheKey != m_photoHoverRequestedKey) return;
+    if (m_photoHoverRenderedKey != cacheKey) {
+        m_photoHoverPreview->setPixmap(QPixmap::fromImage(image));
+        m_photoHoverPreview->adjustSize();
+        m_photoHoverRenderedKey = cacheKey;
+    }
+    positionPhotoHoverPreview(m_photoHoverGlobalPos);
+    if (!m_photoHoverPreview->isVisible()) m_photoHoverPreview->show();
+    m_photoHoverPreview->raise();
+}
+
+void MainWindow::positionPhotoHoverPreview(const QPoint &globalPos)
+{
+    if (!m_photoHoverPreview) return;
     QPoint position = globalPos + QPoint(18, 18);
     if (QScreen *screen = QGuiApplication::screenAt(globalPos)) {
         const QRect available = screen->availableGeometry();
@@ -1841,8 +1896,6 @@ void MainWindow::showPhotoHoverPreview(const QString &path, const QPoint &global
         position.setY(qMax(available.top(), position.y()));
     }
     m_photoHoverPreview->move(position);
-    if (!m_photoHoverPreview->isVisible()) m_photoHoverPreview->show();
-    m_photoHoverPreview->raise();
 }
 
 void MainWindow::updatePhotoHoverTarget(QTableWidgetItem *item, const QPoint &globalPos)
@@ -1875,9 +1928,10 @@ void MainWindow::hidePhotoHoverPreview()
     m_photoHoverHintTimer.stop();
     QToolTip::hideText();
     if (m_photoHoverPreview) m_photoHoverPreview->hide();
+    m_photoHoverLoadTimer.stop();
     m_photoHoverPath.clear();
-    m_photoHoverSource = QImage();
-    m_photoHoverRenderedWidth = 0;
+    m_photoHoverRequestedKey.clear();
+    m_photoHoverRenderedKey.clear();
 }
 
 void MainWindow::captureProofWithCamera()
@@ -2389,6 +2443,27 @@ void MainWindow::buildUi()
         m_photoHoverPreview->setStyleSheet(QStringLiteral(
             "QLabel{background:#202124;border:1px solid #6b7280;border-radius:6px;}"));
         m_photoHoverPreview->hide();
+        m_photoHoverCache.setMaxCost(64 * 1024); // 以 KiB 计，限制在约 64 MiB。
+        m_photoHoverLoadTimer.setSingleShot(true);
+        connect(&m_photoHoverLoadTimer, &QTimer::timeout,
+                this, &MainWindow::startPhotoHoverLoad);
+        m_photoHoverLoadWatcher = new QFutureWatcher<QImage>(this);
+        connect(m_photoHoverLoadWatcher, &QFutureWatcher<QImage>::finished, this, [this] {
+            const QString finishedKey = m_photoHoverLoadingKey;
+            m_photoHoverLoadingKey.clear();
+            const QImage image = m_photoHoverLoadWatcher->result();
+            if (!image.isNull() && !finishedKey.isEmpty()) {
+                const qsizetype kib = qMax<qsizetype>(1, image.sizeInBytes() / 1024);
+                const int cost = int(qMin<qsizetype>(kib, std::numeric_limits<int>::max()));
+                m_photoHoverCache.insert(finishedKey, new QImage(image), cost);
+                if (finishedKey == m_photoHoverRequestedKey)
+                    displayPhotoHoverImage(finishedKey, image);
+            }
+            // 当前目标可能在旧照片解码期间已经改变，立即接力加载最后悬停项。
+            if (!m_photoHoverRequestedKey.isEmpty()
+                && !m_photoHoverCache.contains(m_photoHoverRequestedKey))
+                m_photoHoverLoadTimer.start(0);
+        });
         root->addWidget(m_table, 1);
 
         m_tabs->addTab(w, QStringLiteral("人员管理"));
