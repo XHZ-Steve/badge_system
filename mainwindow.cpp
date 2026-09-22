@@ -11478,9 +11478,22 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
     }
 
     if (resetForm) {
+        {
+            QSignalBlocker blocker(m_regDeptCombo);
+            QSignalBlocker editBlocker(m_regDeptCombo->lineEdit());
+            m_regDeptCombo->setCurrentIndex(-1);
+            m_regDeptCombo->clearEditText();
+        }
+        {
+            QSignalBlocker blocker(m_regClassCombo);
+            QSignalBlocker editBlocker(m_regClassCombo->lineEdit());
+            m_regClassCombo->setCurrentIndex(-1);
+            m_regClassCombo->clearEditText();
+        }
         m_regNameEdit->clear();
         m_regRemarkEdit->clear();
         m_regReasonCombo->setCurrentIndex(0);
+        m_regGenderCombo->setCurrentIndex(-1);
         if (m_regNewClassCombo) {
             m_regNewClassCombo->setCurrentIndex(-1);
             m_regNewClassCombo->clearEditText();
@@ -11494,8 +11507,15 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
         m_chkShell->setChecked(false);
         m_chkRope->setChecked(false);
         m_chkPhotoPrint->setChecked(false);
+        if (QButtonGroup *group = m_regDayRadio->group()) {
+            group->setExclusive(false);
+            m_regDayRadio->setChecked(false);
+            m_regBoardRadio->setChecked(false);
+            group->setExclusive(true);
+        }
         if (m_regSearchHint)
             m_regSearchHint->setText(QStringLiteral("已登记“%1”，可继续输入下一位学生").arg(task.name));
+        updateRegistrationFormState();
         m_regNameEdit->setFocus();
     }
     return true;
