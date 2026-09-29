@@ -48,9 +48,14 @@ add_executable(BadgeSystem WIN32
     proofuploadserver.cpp
     tableheaderbehavior.h
     tableheaderbehavior.cpp
+    tablestatusdelegate.h
+    tablestatusdelegate.cpp
     mainwindow.h
     mainwindow.cpp
     mainwindow_history.cpp
+    mainwindow_roster.cpp
+    mainwindow_spreadsheet.cpp
+    mainwindow_database.cpp
     resources.qrc
 )
 
