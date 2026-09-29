@@ -1465,6 +1465,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         m_tabs->setCurrentIndex(1);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TASK") && m_tabIndexTask >= 0)
         m_tabs->setCurrentIndex(m_tabIndexTask);
+    if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_CHANGE_REQUESTS")
+        && m_tabIndexTask >= 0 && m_taskListsTabs) {
+        m_tabs->setCurrentIndex(m_tabIndexTask);
+        m_taskListsTabs->setCurrentIndex(1);
+    }
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TABLE_SELECTION")
         && m_tabIndexTask >= 0) {
         TaskProto::PrintTask pending;
@@ -1689,6 +1694,25 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             QToolTip::hideText();
             m_photoHoverHintTimer.stop();
             if (!pressed && m_hoveredPhotoItem) m_photoHoverHintTimer.start(1000);
+        }
+    }
+
+    // 管理端审核列表的证明图片沿用异步悬浮预览，避免在主线程同步解码大图。
+    if (m_changeRequestTable && obj == m_changeRequestTable->viewport()) {
+        if (ev->type() == QEvent::MouseMove) {
+            auto *mouseEvent = static_cast<QMouseEvent *>(ev);
+            const int row = m_changeRequestTable->rowAt(mouseEvent->pos().y());
+            const int column = m_changeRequestTable->columnAt(mouseEvent->pos().x());
+            const auto *item = row >= 0 && column == 8
+                ? m_changeRequestTable->item(row, 8) : nullptr;
+            const QString path = item ? item->data(Qt::UserRole).toString() : QString();
+            if (!path.isEmpty())
+                showPhotoHoverPreview(
+                    path, m_changeRequestTable->viewport()->mapToGlobal(mouseEvent->pos()));
+            else
+                hidePhotoHoverPreview();
+        } else if (ev->type() == QEvent::Leave) {
+            hidePhotoHoverPreview();
         }
     }
 
@@ -2999,6 +3023,8 @@ void MainWindow::buildUi()
         m_changeRequestTable->setSelectionMode(QAbstractItemView::SingleSelection);
         m_changeRequestTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_changeRequestTable->setAlternatingRowColors(true);
+        m_changeRequestTable->viewport()->installEventFilter(this);
+        m_changeRequestTable->viewport()->setMouseTracking(true);
         m_changeRequestTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         m_changeRequestTable->horizontalHeader()->setStretchLastSection(true);
         const int changeWidths[] = {90, 130, 230, 230, 125, 125, 110, 145, 140};
@@ -3114,8 +3140,9 @@ void MainWindow::buildUi()
             if (item) locateProofImage(item->data(Qt::UserRole).toString());
         });
         connect(m_taskListsTabs, &QTabWidget::currentChanged, this,
-                [this, taskActionsWidget](int index) {
+                [this, taskActionsWidget, previewPanel](int index) {
             taskActionsWidget->setVisible(index == 0);
+            previewPanel->setVisible(index == 0);
             if (index == 1) refreshChangeRequests();
         });
         connect(m_taskTable, &QTableWidget::customContextMenuRequested,
@@ -10244,7 +10271,7 @@ void MainWindow::refreshChangeRequests()
         auto *proof = new QTableWidgetItem(task.proofPath.isEmpty()
                                                ? QString() : QFileInfo(task.proofPath).fileName());
         proof->setData(Qt::UserRole, task.proofPath);
-        proof->setToolTip(QStringLiteral("双击在资源管理器中定位证明图片"));
+        proof->setToolTip(QStringLiteral("悬停预览；双击在资源管理器中定位证明图片"));
         m_changeRequestTable->setItem(row, 8, proof);
     }
     const bool hasSelection = !requests.isEmpty();
