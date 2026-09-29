@@ -207,6 +207,8 @@ private slots:
 
 private:
     void buildUi();
+    void buildSettingsPage();
+    static QString defaultDatabaseDirectory();
     void refreshFilters();
     void loadBadgePreview(const Student &s);
     void updateStatus();

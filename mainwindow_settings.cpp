@@ -8,6 +8,7 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,6 +18,15 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPropertyAnimation>
+#include <QResizeEvent>
+#include <QStandardPaths>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
@@ -27,6 +37,81 @@
 #ifdef Q_OS_WIN
 #include <dwmapi.h>
 #endif
+
+// 设置页的标准折叠分组：使用三角箭头而不是勾选框，
+// 折叠只影响内容可见性，不会意外禁用密码、金额等编辑控件。
+class CollapsibleGroupBox : public QGroupBox
+{
+public:
+    explicit CollapsibleGroupBox(const QString &title, QWidget *parent = nullptr)
+        : QGroupBox(title, parent)
+    {
+        m_toggle = new QToolButton(this);
+        m_toggle->setAutoRaise(true);
+        m_toggle->setCheckable(true);
+        m_toggle->setChecked(true);
+        m_toggle->setArrowType(Qt::DownArrow);
+        m_toggle->setCursor(Qt::PointingHandCursor);
+        m_toggle->setToolTip(QStringLiteral("收起"));
+        m_animation = new QPropertyAnimation(this, "maximumHeight", this);
+        m_animation->setDuration(240);
+        m_animation->setEasingCurve(QEasingCurve::InOutCubic);
+        connect(m_animation, &QPropertyAnimation::finished, this, [this] {
+            const bool expanded = m_toggle->isChecked();
+            setContentVisible(expanded);
+            if (expanded) setMaximumHeight(QWIDGETSIZE_MAX);
+            updateGeometry();
+        });
+        connect(m_toggle, &QToolButton::toggled, this, [this](bool expanded) {
+            setExpanded(expanded);
+        });
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QGroupBox::resizeEvent(event);
+        const int side = 22;
+        m_toggle->setGeometry(qMax(4, width() - side - 8), 1, side, side);
+        m_toggle->raise();
+    }
+
+private:
+    void setExpanded(bool expanded)
+    {
+        m_toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        m_toggle->setToolTip(expanded ? QStringLiteral("收起") : QStringLiteral("展开"));
+        m_animation->stop();
+        const int startHeight = qMax(28, height());
+        int targetHeight = 28;
+        if (expanded) {
+            setContentVisible(true);
+            setMaximumHeight(QWIDGETSIZE_MAX);
+            targetHeight = qMax(48, sizeHint().height());
+        }
+        setMaximumHeight(startHeight);
+        m_animation->setStartValue(startHeight);
+        m_animation->setEndValue(targetHeight);
+        m_animation->start();
+    }
+
+    void setContentVisible(bool visible)
+    {
+        const auto children = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        for (QWidget *child : children) {
+            if (child != m_toggle) child->setVisible(visible);
+        }
+    }
+
+    QToolButton *m_toggle = nullptr;
+    QPropertyAnimation *m_animation = nullptr;
+};
+
+QString MainWindow::defaultDatabaseDirectory()
+{
+    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    return QDir(documents).filePath(QStringLiteral("badge_system"));
+}
 
 // ========== 设置: 主题 / Windows 窗口背景 / settings.json ==========
 
@@ -462,3 +547,259 @@ void MainWindow::applyWindowBackdrop(int type)
 // ========== 主从机: 角色 / 网络 ==========
 
 // 配件列表显示文本
+
+void MainWindow::buildSettingsPage()
+{
+    // ======================= TAB6 设置 =======================
+    {
+        auto *w = new QWidget;
+        auto *vl = new QVBoxLayout(w);
+
+        auto *grp = new CollapsibleGroupBox(QStringLiteral("外观设置"));
+        auto *fl = new QFormLayout(grp);
+
+        m_themeCombo = new QComboBox;
+        m_themeCombo->addItem(QStringLiteral("亮色"), 0);
+        m_themeCombo->addItem(QStringLiteral("暗色"), 1);
+        m_themeCombo->addItem(QStringLiteral("跟随系统"), 2);
+        fl->addRow(QStringLiteral("主题模式:"), m_themeCombo);
+
+        m_backdropCombo = new QComboBox;
+        m_backdropCombo->addItem(QStringLiteral("无"), 0);
+        m_backdropCombo->addItem(QStringLiteral("Mica"), 1);
+        m_backdropCombo->addItem(QStringLiteral("Mica Alt"), 2);
+        m_backdropCombo->addItem(QStringLiteral("Acrylic(亚克力)"), 3);
+        m_backdropCombo->addItem(QStringLiteral("Tabbed(选项卡)"), 4);
+        m_backdropCombo->addItem(QStringLiteral("自动(系统默认)"), 5);
+        fl->addRow(QStringLiteral("窗口背景(Windows 11):"), m_backdropCombo);
+        vl->addWidget(grp);
+
+        auto *systemGrp = new CollapsibleGroupBox(QStringLiteral("系统集成"));
+        auto *systemLayout = new QVBoxLayout(systemGrp);
+        m_trayEnabledCheck = new QCheckBox(QStringLiteral("启用系统托盘"));
+        m_closeToTrayCheck = new QCheckBox(QStringLiteral("关闭主窗口时最小化到托盘"));
+        m_autoStartCheck = new QCheckBox(QStringLiteral("登录 Windows 后自动启动（后台运行）"));
+        m_trayEnabledCheck->setChecked(m_trayEnabled);
+        m_closeToTrayCheck->setChecked(m_closeToTray);
+        m_autoStartCheck->setChecked(m_autoStart);
+        systemLayout->addWidget(m_trayEnabledCheck);
+        systemLayout->addWidget(m_closeToTrayCheck);
+        systemLayout->addWidget(m_autoStartCheck);
+        auto *systemHint = new QLabel(QStringLiteral(
+            "托盘菜单可恢复窗口、打开设置或彻底退出；开机启动时不会再次弹出角色选择。"));
+        systemHint->setWordWrap(true);
+        systemHint->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
+        systemLayout->addWidget(systemHint);
+        vl->addWidget(systemGrp);
+
+        auto *networkGrp = new CollapsibleGroupBox(QStringLiteral("网络设置"));
+        auto *networkForm = new QFormLayout(networkGrp);
+        m_networkPortSpin = new QSpinBox;
+        m_networkPortSpin->setRange(1024, 65535);
+        m_networkPortSpin->setValue(m_role == 0 ? m_masterPort : m_slavePort);
+        m_networkPortSpin->setMaximumWidth(220);
+        m_networkPortSpin->setToolTip(QStringLiteral(
+            "管理端与登记端必须使用相同端口；保存后会自动重启当前网络连接"));
+        networkForm->addRow(QStringLiteral("局域网监听端口:"), m_networkPortSpin);
+        m_settingsConnectionHost = new QWidget;
+        auto *settingsConnectionLayout = new QVBoxLayout(m_settingsConnectionHost);
+        settingsConnectionLayout->setContentsMargins(0, 0, 0, 0);
+        m_settingsConnectionHost->hide();
+        networkForm->addRow(m_settingsConnectionHost);
+        m_deleteTaskPasswordEdit = new QLineEdit(m_deleteTaskPassword);
+        m_deleteTaskPasswordEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+        m_deleteTaskPasswordEdit->setClearButtonEnabled(true);
+        m_deleteTaskPasswordEdit->setMaximumWidth(320);
+        m_deleteTaskPasswordEdit->setPlaceholderText(QStringLiteral("留空则登记端删除时不验证"));
+        m_deleteTaskPasswordEdit->setToolTip(QStringLiteral(
+            "由管理端设置并下发；登记端删除本机任务时需要输入"));
+        m_deleteTaskPasswordEdit->setEnabled(m_role == 0);
+        networkForm->addRow(QStringLiteral("登记端删除密码:"), m_deleteTaskPasswordEdit);
+        auto *networkHint = new QLabel(QStringLiteral(
+            "管理端在此端口监听登记请求；登记端使用同一端口连接管理端。"));
+        networkHint->setWordWrap(true);
+        networkHint->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
+        networkForm->addRow(QString(), networkHint);
+        vl->addWidget(networkGrp);
+
+        auto *storageGrp = new CollapsibleGroupBox(QStringLiteral("数据存储"));
+        auto *storageForm = new QFormLayout(storageGrp);
+        auto *pathRow = new QWidget;
+        auto *pathLayout = new QHBoxLayout(pathRow);
+        pathLayout->setContentsMargins(0, 0, 0, 0);
+        pathLayout->setSpacing(6);
+        m_databaseDirEdit = new QLineEdit(QDir::toNativeSeparators(m_databaseDir));
+        m_databaseDirEdit->setObjectName(QStringLiteral("databaseDirectoryEdit"));
+        m_databaseDirEdit->setPlaceholderText(QStringLiteral("选择数据库存储目录"));
+        m_databaseDirEdit->setToolTip(QStringLiteral("管理端保存 students.db，登记端保存 slave.db"));
+        auto *browseDatabaseDirBtn = new QPushButton(QStringLiteral("浏览…"));
+        auto *resetDatabaseDirBtn = new QPushButton(QStringLiteral("恢复默认"));
+        pathLayout->addWidget(m_databaseDirEdit, 1);
+        pathLayout->addWidget(browseDatabaseDirBtn);
+        pathLayout->addWidget(resetDatabaseDirBtn);
+        storageForm->addRow(QStringLiteral("数据库目录:"), pathRow);
+        auto *storageHint = new QLabel(QStringLiteral(
+            "管理端使用 students.db，登记端使用 slave.db。切换到空目录时会自动迁移当前数据库。"));
+        storageHint->setWordWrap(true);
+        storageHint->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
+        storageForm->addRow(QString(), storageHint);
+        vl->addWidget(storageGrp);
+
+        connect(browseDatabaseDirBtn, &QPushButton::clicked, this, [this] {
+            const QString start = m_databaseDirEdit->text().trimmed().isEmpty()
+                ? defaultDatabaseDirectory() : m_databaseDirEdit->text().trimmed();
+            const QString selected = QFileDialog::getExistingDirectory(
+                this, QStringLiteral("选择数据库存储目录"), start);
+            if (!selected.isEmpty()) m_databaseDirEdit->setText(QDir::toNativeSeparators(selected));
+        });
+        connect(resetDatabaseDirBtn, &QPushButton::clicked, this, [this] {
+            m_databaseDirEdit->setText(QDir::toNativeSeparators(defaultDatabaseDirectory()));
+        });
+
+        m_paymentSettingsGroup = new CollapsibleGroupBox(QStringLiteral("收费设置 · 管理端统一下发"));
+        auto *paymentForm = new QFormLayout(m_paymentSettingsGroup);
+        auto makePriceSpin = [](int cents) {
+            auto *spin = new QDoubleSpinBox;
+            spin->setRange(0.0, 999.0);
+            spin->setDecimals(2);
+            spin->setSingleStep(0.5);
+            spin->setSuffix(QStringLiteral(" 元"));
+            spin->setValue(cents / 100.0);
+            spin->setMaximumWidth(220);
+            return spin;
+        };
+        m_cardPriceSpin = makePriceSpin(m_cardPriceCents);
+        m_shellPriceSpin = makePriceSpin(m_shellPriceCents);
+        m_ropePriceSpin = makePriceSpin(m_ropePriceCents);
+        m_photoPriceSpin = makePriceSpin(m_photoPriceCents);
+        paymentForm->addRow(QStringLiteral("基础卡片:"), m_cardPriceSpin);
+        paymentForm->addRow(QStringLiteral("卡壳:"), m_shellPriceSpin);
+        paymentForm->addRow(QStringLiteral("挂绳:"), m_ropePriceSpin);
+        paymentForm->addRow(QStringLiteral("打印照片:"), m_photoPriceSpin);
+        vl->addWidget(m_paymentSettingsGroup);
+
+        // --- 客户端角色切换 (立即生效) ---
+        auto *roleGrp = new CollapsibleGroupBox(QStringLiteral("客户端角色"));
+        auto *roleL = new QFormLayout(roleGrp);
+        m_roleCombo = new QComboBox;
+        m_roleCombo->addItem(QStringLiteral("管理端"), 0);
+        m_roleCombo->addItem(QStringLiteral("登记端"), 1);
+        m_roleCombo->setCurrentIndex(m_role);
+        roleL->addRow(QStringLiteral("本机角色:"), m_roleCombo);
+        auto *applyRoleBtn = new QPushButton(QStringLiteral("应用角色"));
+        applyRoleBtn->setStyleSheet(QStringLiteral("font-weight:bold;padding:5px 18px;"));
+        applyRoleBtn->setToolTip(QStringLiteral("切换后立即生效: 选项卡/数据库/网络按新角色重组"));
+        roleL->addRow(applyRoleBtn);
+        vl->addWidget(roleGrp);
+
+        m_applySettingsBtn = new QPushButton(QStringLiteral("保存并应用"));
+        m_applySettingsBtn->setStyleSheet(QStringLiteral("font-weight:bold;padding:6px 20px;"));
+        vl->addWidget(m_applySettingsBtn, 0, Qt::AlignLeft);
+
+        auto *tip = new QLabel(QStringLiteral(
+            "说明:\n"
+            " • 主题模式支持 亮色 / 暗色 / 跟随系统(自动检测 Windows 深浅色设置), 配色参考 VSCode\n"
+            " • 窗口背景: Mica / Mica Alt / Acrylic(亚克力) / Tabbed 均为 Windows 11 的 DWM 材质效果\n"
+            " • Acrylic 在 Windows 10 1803+ 也可用; 部分旧显卡/远程桌面下可能不显示, 可切回\"无\"\n"
+            " • 数据库目录可自定义；管理端与登记端的数据文件按角色分别存储\n"
+            " • 设置保存并应用后立即生效, 持久化存储在程序目录下的 settings.json"));
+        tip->setWordWrap(true);
+        tip->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
+        vl->addWidget(tip);
+        vl->addStretch(1);
+
+        m_tabs->addTab(w, QStringLiteral("设置"));
+        m_tabIndexSettings = m_tabs->indexOf(w);
+
+        // 当前值回显
+        m_themeCombo->setCurrentIndex(m_themeMode);
+        m_backdropCombo->setCurrentIndex(m_backdropType);
+        connect(m_applySettingsBtn, &QPushButton::clicked, this, [this]{
+            QString databaseError;
+            if (!applyDatabaseDirectory(m_databaseDirEdit->text(), &databaseError)) {
+                QMessageBox::warning(this, QStringLiteral("数据库路径切换失败"), databaseError);
+                m_databaseDirEdit->setText(QDir::toNativeSeparators(m_databaseDir));
+                return;
+            }
+            int theme = m_themeCombo->currentData().toInt();
+            int bd = m_backdropCombo->currentData().toInt();
+            const bool requestedAutoStart = m_autoStartCheck->isChecked();
+            const int requestedPort = m_networkPortSpin->value();
+            QString autoStartError;
+            if (!setAutoStartEnabled(requestedAutoStart, &autoStartError)) {
+                QMessageBox::warning(this, QStringLiteral("开机自启动设置失败"), autoStartError);
+                m_autoStartCheck->setChecked(m_autoStart);
+                return;
+            }
+            m_themeMode = theme;
+            m_backdropType = bd;
+            m_trayEnabled = m_trayEnabledCheck->isChecked();
+            m_closeToTray = m_closeToTrayCheck->isChecked();
+            m_autoStart = requestedAutoStart;
+            m_cardPriceCents = qRound(m_cardPriceSpin->value() * 100.0);
+            m_shellPriceCents = qRound(m_shellPriceSpin->value() * 100.0);
+            m_ropePriceCents = qRound(m_ropePriceSpin->value() * 100.0);
+            m_photoPriceCents = qRound(m_photoPriceSpin->value() * 100.0);
+            m_deleteTaskPassword = m_deleteTaskPasswordEdit->text();
+
+            const int previousPort = m_role == 0 ? m_masterPort : m_slavePort;
+            const bool portChanged = requestedPort != previousPort
+                                     || m_masterPort != m_slavePort;
+            m_masterPort = requestedPort;
+            m_slavePort = requestedPort;
+            if (portChanged && m_role == 0 && m_netServer) {
+                const bool wasListening = m_netServer->isListening();
+                m_netServer->stop();
+                if (wasListening && !m_netServer->start(m_masterPort)) {
+                    m_masterPort = previousPort;
+                    m_slavePort = previousPort;
+                    m_networkPortSpin->setValue(previousPort);
+                    m_netServer->start(previousPort);
+                    updateListenUi();
+                    QMessageBox::warning(this, QStringLiteral("监听端口设置失败"),
+                                         QStringLiteral("端口 %1 无法监听，已恢复为 %2。")
+                                             .arg(requestedPort).arg(previousPort));
+                    return;
+                }
+                updateListenUi();
+            } else if (portChanged && m_role == 1 && m_netClient) {
+                m_netClient->disconnectFromServer();
+                m_netClient->setServer(m_slaveHost, m_slavePort);
+                if (!m_slaveHost.isEmpty()) m_netClient->connectToServer();
+                updateConnectUi();
+            }
+            if (m_connectionPortLabel)
+                m_connectionPortLabel->setText(QStringLiteral("端口: %1").arg(m_slavePort));
+            applyTheme(theme);
+            applyWindowBackdrop(bd);
+            applyTraySettings();
+            saveSettings();
+            if (m_netServer) m_netServer->broadcast(paymentConfigMessage());
+            logOperation(QStringLiteral("保存设置"),
+                         QStringLiteral("主题=%1 背景=%2")
+                             .arg(theme == 0 ? QStringLiteral("亮色")
+                                  : theme == 1 ? QStringLiteral("暗色") : QStringLiteral("跟随系统"))
+                             .arg(bd == 0 ? QStringLiteral("无")
+                                  : bd == 1 ? QStringLiteral("Mica")
+                                  : bd == 2 ? QStringLiteral("Mica Alt")
+                                  : bd == 3 ? QStringLiteral("Acrylic")
+                                  : bd == 4 ? QStringLiteral("Tabbed") : QStringLiteral("自动")));
+            updateRegistrationFormState();
+            showTempStatus(QStringLiteral("设置已保存并应用"));
+        });
+        connect(applyRoleBtn, &QPushButton::clicked, this, [this]{
+            int newRole = m_roleCombo->currentData().toInt();
+            if (newRole == m_role) {
+                showTempStatus(QStringLiteral("当前已是该角色"));
+                return;
+            }
+            applyRole(newRole);
+            if (m_role != newRole) return;
+            logOperation(QStringLiteral("切换角色"),
+                          newRole == 0 ? QStringLiteral("登记端 → 管理端") : QStringLiteral("管理端 → 登记端"));
+            showTempStatus(newRole == 0 ? QStringLiteral("已切换为管理端") :
+                                          QStringLiteral("已切换为登记端"));
+        });
+    }
+
+}

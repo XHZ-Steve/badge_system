@@ -58,6 +58,12 @@ add_executable(BadgeSystem WIN32
     mainwindow_database.cpp
     mainwindow_layout.cpp
     mainwindow_settings.cpp
+    printpreviewdialog.h
+    printpreviewdialog.cpp
+    roledialog.h
+    roledialog.cpp
+    networkaddresses.h
+    networkaddresses.cpp
     resources.qrc
 )
 
@@ -124,6 +130,15 @@ if(BUILD_TESTING)
     target_link_libraries(BadgeTableHeaderTests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     add_test(NAME BadgeTableHeaderTests COMMAND BadgeTableHeaderTests)
     set_tests_properties(BadgeTableHeaderTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_executable(BadgePrintPreviewTests
+        tests/print_preview_dialog_test.cpp
+        printpreviewdialog.h
+        printpreviewdialog.cpp
+    )
+    target_include_directories(BadgePrintPreviewTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgePrintPreviewTests PRIVATE Qt6::Widgets Qt6::PrintSupport)
+    add_test(NAME BadgePrintPreviewTests COMMAND BadgePrintPreviewTests)
+    set_tests_properties(BadgePrintPreviewTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")

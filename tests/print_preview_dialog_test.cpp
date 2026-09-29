@@ -1,0 +1,71 @@
+#include "printpreviewdialog.h"
+
+#include <QApplication>
+#include <QDoubleSpinBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QStandardPaths>
+
+#include <iostream>
+
+int main(int argc, char **argv)
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+
+    QImage first(70, 105, QImage::Format_RGB32);
+    QImage second(70, 105, QImage::Format_RGB32);
+    first.fill(Qt::red);
+    second.fill(Qt::blue);
+    PrintPreviewDialog dialog({first, second}, {QStringLiteral("甲"), QStringLiteral("乙")});
+
+    auto labelFor = [&dialog](const QString &text) {
+        for (QLabel *label : dialog.findChildren<QLabel *>()) {
+            if (label->text().contains(text)) return label;
+        }
+        return static_cast<QLabel *>(nullptr);
+    };
+    auto buttonFor = [&dialog](const QString &text) {
+        for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+            if (button->text().contains(text)) return button;
+        }
+        return static_cast<QPushButton *>(nullptr);
+    };
+
+    QPushButton *next = buttonFor(QStringLiteral("下一个"));
+    QPushButton *previous = buttonFor(QStringLiteral("上一个"));
+    QPushButton *reset = buttonFor(QStringLiteral("重置为中置靠上"));
+    if (dialog.cardCount() != 2 || !labelFor(QStringLiteral("[1/2] 甲"))
+        || !next || !previous || !reset) {
+        std::cerr << "FAILED: print preview initial state\n";
+        return 1;
+    }
+    next->click();
+    if (!labelFor(QStringLiteral("[2/2] 乙"))) {
+        std::cerr << "FAILED: print preview next card\n";
+        return 1;
+    }
+    previous->click();
+    if (!labelFor(QStringLiteral("[1/2] 甲"))) {
+        std::cerr << "FAILED: print preview previous card\n";
+        return 1;
+    }
+
+    const auto spins = dialog.findChildren<QDoubleSpinBox *>();
+    if (spins.size() != 2) {
+        std::cerr << "FAILED: print preview position controls\n";
+        return 1;
+    }
+    spins.at(0)->setValue(20.0);
+    spins.at(1)->setValue(30.0);
+    if (dialog.offsetXMm() != 20.0 || dialog.offsetYMm() != 30.0) {
+        std::cerr << "FAILED: print preview position update\n";
+        return 1;
+    }
+    reset->click();
+    if (qAbs(dialog.offsetXMm() - 69.95) > 0.1 || dialog.offsetYMm() != 5.0) {
+        std::cerr << "FAILED: print preview reset position\n";
+        return 1;
+    }
+    return 0;
+}
