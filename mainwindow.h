@@ -33,6 +33,7 @@ class QGroupBox;
 class QJsonObject;
 class QSystemTrayIcon;
 class QLockFile;
+class QKeyEvent;
 class BadgeTransformPreview;
 class BadgeZoomOverlay;
 class ProofUploadServer;
@@ -50,6 +51,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
     bool eventFilter(QObject *obj, QEvent *ev) override; // 表格滑动拖拽勾选
 
 private slots:
@@ -134,6 +136,8 @@ private slots:
     void restoreSettingsEditors();
     bool confirmPendingSettings();
     void updateRegistrationFormState();
+    void updateRegistrationConnectionPlacement();
+    void showRegistrationSuccess(const QString &name, bool paid, bool online);
 
     // ===== 角色 / 网络 (主从机) =====
     void applyRole(int role);            // 0=主机(打印端) 1=从机(登记端)
@@ -421,6 +425,15 @@ private:
     // 从机: 登记页 (Tab 索引 3)
     QWidget *m_regPage = nullptr;
     int m_tabIndexReg = -1;
+    QWidget *m_regRecordsPage = nullptr;
+    int m_tabIndexRegRecords = -1;
+    QWidget *m_regConnectionHost = nullptr;
+    QWidget *m_settingsConnectionHost = nullptr;
+    QGroupBox *m_regConnectionGroup = nullptr;
+    QLabel *m_regCompletionLabel = nullptr;
+    QLabel *m_regSuccessBanner = nullptr;
+    QPushButton *m_regFullscreenBtn = nullptr;
+    int m_regSuccessGeneration = 0;
     QComboBox *m_regDeptCombo = nullptr;
     QComboBox *m_regClassCombo = nullptr;
     QComboBox *m_regNewClassCombo = nullptr;

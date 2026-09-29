@@ -1460,7 +1460,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     }
 
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_SETTINGS"))
-        m_tabs->setCurrentIndex(5);
+        m_tabs->setCurrentIndex(m_tabIndexSettings);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_BADGE"))
         m_tabs->setCurrentIndex(1);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TASK") && m_tabIndexTask >= 0)
@@ -1614,6 +1614,28 @@ void MainWindow::closeEvent(QCloseEvent *e)
     saveSettings();
     logOperation(QStringLiteral("系统退出"));
     QMainWindow::closeEvent(e);
+}
+
+void MainWindow::keyPressEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_F11 && m_role == 1 && m_tabs
+        && m_tabs->currentIndex() == m_tabIndexReg) {
+        if (isFullScreen()) showNormal();
+        else showFullScreen();
+        if (m_regFullscreenBtn)
+            m_regFullscreenBtn->setText(isFullScreen()
+                ? QStringLiteral("退出全屏  Esc") : QStringLiteral("全屏登记  F11"));
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Escape && isFullScreen()) {
+        showNormal();
+        if (m_regFullscreenBtn)
+            m_regFullscreenBtn->setText(QStringLiteral("全屏登记  F11"));
+        e->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(e);
 }
 
 // 表格滑动交互:
@@ -3120,15 +3142,52 @@ void MainWindow::buildUi()
     {
         m_regPage = new QWidget;
         auto *root = new QVBoxLayout(m_regPage);
-        root->setContentsMargins(6, 6, 6, 6);
+        root->setContentsMargins(28, 22, 28, 22);
+        root->setSpacing(14);
+
+        auto *pageHeading = new QHBoxLayout;
+        auto *headingText = new QVBoxLayout;
+        headingText->setSpacing(2);
+        auto *title = new QLabel(QStringLiteral("访客登记"));
+        title->setObjectName(QStringLiteral("registrationTitle"));
+        title->setStyleSheet(QStringLiteral("font-size:24px;font-weight:700;"));
+        auto *subtitle = new QLabel(QStringLiteral("请按顺序填写信息，橙色表示待填写，绿色表示已完成"));
+        subtitle->setObjectName(QStringLiteral("registrationSubtitle"));
+        subtitle->setStyleSheet(QStringLiteral("color:#888;font-size:12px;"));
+        headingText->addWidget(title);
+        headingText->addWidget(subtitle);
+        pageHeading->addLayout(headingText);
+        pageHeading->addStretch(1);
+        m_regFullscreenBtn = new QPushButton(QStringLiteral("全屏登记  F11"));
+        m_regFullscreenBtn->setToolTip(QStringLiteral("按 F11 进入全屏，按 Esc 退出"));
+        m_regFullscreenBtn->setMinimumHeight(38);
+        pageHeading->addWidget(m_regFullscreenBtn, 0, Qt::AlignTop);
+        root->addLayout(pageHeading);
+
+        m_regSuccessBanner = new QLabel;
+        m_regSuccessBanner->setObjectName(QStringLiteral("registrationSuccessBanner"));
+        m_regSuccessBanner->setAlignment(Qt::AlignCenter);
+        m_regSuccessBanner->setWordWrap(true);
+        m_regSuccessBanner->setMinimumHeight(68);
+        m_regSuccessBanner->setStyleSheet(QStringLiteral(
+            "QLabel{background:#1f7a46;color:white;border:1px solid #35a467;"
+            "border-radius:10px;padding:10px 18px;font-size:17px;font-weight:700;}"));
+        m_regSuccessBanner->hide();
+        root->addWidget(m_regSuccessBanner);
 
         // --- 连接面板: 主机 IP 在此填写，统一端口在设置页配置 ---
-        auto *connGrp = new QGroupBox(QStringLiteral("管理端连接"));
-        auto *connL = new QHBoxLayout(connGrp);
+        m_regConnectionHost = new QWidget;
+        auto *connectionHostLayout = new QVBoxLayout(m_regConnectionHost);
+        connectionHostLayout->setContentsMargins(0, 0, 0, 0);
+        m_regConnectionGroup = new QGroupBox(QStringLiteral("连接管理端后开始登记"));
+        auto *connL = new QHBoxLayout(m_regConnectionGroup);
+        connL->setContentsMargins(14, 12, 14, 12);
+        connL->setSpacing(10);
         connL->addWidget(new QLabel(QStringLiteral("管理端 IP:")));
         m_masterIpEdit = new QLineEdit(m_slaveHost);
         m_masterIpEdit->setPlaceholderText(QStringLiteral("请输入管理端 IP，如 192.168.1.100"));
-        m_masterIpEdit->setFixedWidth(200);
+        m_masterIpEdit->setMinimumWidth(250);
+        m_masterIpEdit->setMinimumHeight(40);
         connL->addWidget(m_masterIpEdit);
         m_connectionPortLabel = new QLabel(QStringLiteral("端口: %1").arg(m_slavePort));
         m_connectionPortLabel->setToolTip(QStringLiteral("可在“设置 → 网络设置”中修改"));
@@ -3141,30 +3200,44 @@ void MainWindow::buildUi()
         m_proofUploadStateLabel->setToolTip(QStringLiteral("手机与本机处于同一局域网时，上传应用会自动发现此登记端"));
         connL->addWidget(m_proofUploadStateLabel);
         connL->addStretch(1);
-        root->addWidget(connGrp);
+        connectionHostLayout->addWidget(m_regConnectionGroup);
+        root->addWidget(m_regConnectionHost);
 
         // --- 登记表单 ---
-        auto *formGrp = new QGroupBox(QStringLiteral("学生登记"));
+        auto *formGrp = new QGroupBox(QStringLiteral("登记信息"));
+        formGrp->setObjectName(QStringLiteral("registrationFormCard"));
+        formGrp->setMaximumWidth(1180);
+        formGrp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         auto *form = new QFormLayout(formGrp);
+        form->setContentsMargins(30, 26, 30, 28);
+        form->setHorizontalSpacing(18);
+        form->setVerticalSpacing(13);
         form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
+        m_regCompletionLabel = new QLabel(QStringLiteral("请完成必填项"));
+        m_regCompletionLabel->setObjectName(QStringLiteral("registrationCompletion"));
+        m_regCompletionLabel->setStyleSheet(QStringLiteral(
+            "color:#d97706;font-size:12px;font-weight:600;padding:2px 0 8px 0;"));
+        form->addRow(QString(), m_regCompletionLabel);
+
         m_regDeptCombo = new QComboBox;
-        m_regDeptCombo->setMinimumWidth(420);
-        m_regDeptCombo->setMaximumWidth(620);
-        m_regDeptCombo->setMinimumHeight(32);
+        m_regDeptCombo->setMinimumWidth(540);
+        m_regDeptCombo->setMaximumWidth(780);
+        m_regDeptCombo->setMinimumHeight(46);
         enableComboFilter(m_regDeptCombo);
         m_regDeptCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入专业部"));
         m_regDeptCombo->setCurrentIndex(-1);
         m_regDeptCombo->clearEditText();
         m_regClassCombo = new QComboBox;
-        m_regClassCombo->setMinimumWidth(420);
-        m_regClassCombo->setMaximumWidth(620);
-        m_regClassCombo->setMinimumHeight(32);
+        m_regClassCombo->setMinimumWidth(540);
+        m_regClassCombo->setMaximumWidth(780);
+        m_regClassCombo->setMinimumHeight(46);
         enableComboFilter(m_regClassCombo);
         m_regClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入班级"));
         m_refreshClassBtn = new QPushButton(QStringLiteral("清除专业部/班级筛选"));
         m_refreshClassBtn->setToolTip(QStringLiteral("清除当前专业部和班级筛选条件"));
         m_refreshClassBtn->setFixedWidth(210);
+        m_refreshClassBtn->setMinimumHeight(46);
         auto *classRow = new QHBoxLayout;
         classRow->setSpacing(8);
         classRow->addWidget(m_regClassCombo, 1);
@@ -3176,8 +3249,8 @@ void MainWindow::buildUi()
         m_regNameEdit->setPlaceholderText(QStringLiteral("输入姓名搜索，并从候选中选择人员档案"));
         m_regNameEdit->setClearButtonEnabled(true);
         m_regNameEdit->setMinimumWidth(300);
-        m_regNameEdit->setMaximumWidth(780);
-        m_regNameEdit->setMinimumHeight(32);
+        m_regNameEdit->setMaximumWidth(940);
+        m_regNameEdit->setMinimumHeight(46);
         m_regNameEdit->installEventFilter(this);
         m_regSearchHint = new QLabel(QStringLiteral("连接管理端后，输入姓名即可搜索"));
         m_regSearchHint->setObjectName(QStringLiteral("regFieldHint"));
@@ -3209,6 +3282,7 @@ void MainWindow::buildUi()
         m_regGenderCombo->addItem(QStringLiteral("-"), QString());
         m_regGenderCombo->setMinimumWidth(120);
         m_regGenderCombo->setMaximumWidth(220);
+        m_regGenderCombo->setMinimumHeight(46);
         form->addRow(QStringLiteral("性别:"), m_regGenderCombo);
 
         m_regReasonCombo = new QComboBox;
@@ -3216,16 +3290,18 @@ void MainWindow::buildUi()
         m_regReasonCombo->addItem(QStringLiteral("损坏或丢失"), QStringLiteral("损坏或丢失"));
         m_regReasonCombo->addItem(QStringLiteral("更改住宿/走读"), QStringLiteral("更改住宿/走读"));
         m_regReasonCombo->addItem(QStringLiteral("更换班级"), QStringLiteral("更换班级"));
-        m_regReasonCombo->setMaximumWidth(360);
+        m_regReasonCombo->setMinimumWidth(320);
+        m_regReasonCombo->setMaximumWidth(480);
+        m_regReasonCombo->setMinimumHeight(46);
         form->addRow(QStringLiteral("原因*:"), m_regReasonCombo);
 
         m_regNewClassRow = new QWidget;
         auto *newClassLayout = new QHBoxLayout(m_regNewClassRow);
         newClassLayout->setContentsMargins(0, 0, 0, 0);
         m_regNewClassCombo = new QComboBox;
-        m_regNewClassCombo->setMinimumWidth(420);
-        m_regNewClassCombo->setMaximumWidth(620);
-        m_regNewClassCombo->setMinimumHeight(32);
+        m_regNewClassCombo->setMinimumWidth(540);
+        m_regNewClassCombo->setMaximumWidth(780);
+        m_regNewClassCombo->setMinimumHeight(46);
         m_regNewClassCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         enableComboFilter(m_regNewClassCombo);
         m_regNewClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入新班级"));
@@ -3241,8 +3317,8 @@ void MainWindow::buildUi()
         m_regRemarkEdit = new QLineEdit;
         m_regRemarkEdit->setPlaceholderText(QStringLiteral("可填写特殊要求或其他说明"));
         m_regRemarkEdit->setClearButtonEnabled(true);
-        m_regRemarkEdit->setMaximumWidth(780);
-        m_regRemarkEdit->setMinimumHeight(32);
+        m_regRemarkEdit->setMaximumWidth(940);
+        m_regRemarkEdit->setMinimumHeight(46);
         form->addRow(QStringLiteral("备注:"), m_regRemarkEdit);
 
         m_regProofRow = new QWidget;
@@ -3252,9 +3328,11 @@ void MainWindow::buildUi()
         m_regProofEdit = new QLineEdit;
         m_regProofEdit->setReadOnly(true);
         m_regProofEdit->setPlaceholderText(QStringLiteral("请选择证明图片（必填）"));
-        m_regProofEdit->setMinimumHeight(32);
+        m_regProofEdit->setMinimumHeight(46);
         m_regProofButton = new QPushButton(QStringLiteral("选择图片…"));
         m_regCameraButton = new QPushButton(QStringLiteral("摄像头拍摄…"));
+        m_regProofButton->setMinimumHeight(46);
+        m_regCameraButton->setMinimumHeight(46);
         proofLayout->addWidget(m_regProofEdit, 1);
         proofLayout->addWidget(m_regProofButton);
         proofLayout->addWidget(m_regCameraButton);
@@ -3292,8 +3370,9 @@ void MainWindow::buildUi()
         optRow->addWidget(m_regPaymentPreview);
         m_submitRegBtn = new QPushButton(QStringLiteral("登记"));
         m_submitRegBtn->setObjectName(QStringLiteral("regPrimaryButton"));
-        m_submitRegBtn->setFixedHeight(38);
-        m_submitRegBtn->setMaximumWidth(180);
+        m_submitRegBtn->setFixedHeight(48);
+        m_submitRegBtn->setMinimumWidth(160);
+        m_submitRegBtn->setMaximumWidth(220);
         m_submitRegBtn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         m_submitRegBtn->setStyleSheet(QStringLiteral(
             "QPushButton { font-weight:bold; color:#fff; "
@@ -3303,9 +3382,21 @@ void MainWindow::buildUi()
             "QPushButton:disabled { background:#555;color:#999; }"));
         optRow->addWidget(m_submitRegBtn);
         form->addRow(optRow);
-        root->addWidget(formGrp);
+        auto *formCenter = new QHBoxLayout;
+        formCenter->addStretch(1);
+        formCenter->addWidget(formGrp, 1);
+        formCenter->addStretch(1);
+        root->addLayout(formCenter, 1);
+        root->addStretch(1);
 
-        // --- 记录按钮行 ---
+        // --- 本地登记记录：与自助填写流程分离，放入独立标签页 ---
+        m_regRecordsPage = new QWidget;
+        auto *recordsRoot = new QVBoxLayout(m_regRecordsPage);
+        recordsRoot->setContentsMargins(14, 14, 14, 14);
+        recordsRoot->setSpacing(10);
+        auto *recordsTitle = new QLabel(QStringLiteral("本地登记记录"));
+        recordsTitle->setStyleSheet(QStringLiteral("font-size:20px;font-weight:700;"));
+        recordsRoot->addWidget(recordsTitle);
         auto *recBtnRow = new QHBoxLayout;
         m_regRecordSummary = new QLabel(QStringLiteral("本机登记 0 条"));
         m_regRecordSummary->setObjectName(QStringLiteral("regRecordSummary"));
@@ -3320,7 +3411,7 @@ void MainWindow::buildUi()
         recBtnRow->addWidget(m_regTemplateBtn);
         recBtnRow->addWidget(m_regResendBtn);
         recBtnRow->addWidget(m_regDelBtn);
-        root->addLayout(recBtnRow);
+        recordsRoot->addLayout(recBtnRow);
 
         // --- 登记记录表 ---
         m_regTable = new QTableWidget(0, 12);
@@ -3357,13 +3448,22 @@ void MainWindow::buildUi()
         enableHeaderSelectAll(m_regTable);
         m_regTable->viewport()->installEventFilter(this);
         m_regTable->viewport()->setMouseTracking(true);
-        root->addWidget(m_regTable, 1);
+        recordsRoot->addWidget(m_regTable, 1);
 
         m_tabs->addTab(m_regPage, QStringLiteral("登记"));
         m_tabIndexReg = m_tabs->indexOf(m_regPage);
+        m_tabs->addTab(m_regRecordsPage, QStringLiteral("登记记录"));
+        m_tabIndexRegRecords = m_tabs->indexOf(m_regRecordsPage);
 
         // --- 连接 ---
         connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectToggled);
+        connect(m_regFullscreenBtn, &QPushButton::clicked, this, [this] {
+            if (isFullScreen()) showNormal();
+            else showFullScreen();
+            if (m_regFullscreenBtn)
+                m_regFullscreenBtn->setText(isFullScreen()
+                    ? QStringLiteral("退出全屏  Esc") : QStringLiteral("全屏登记  F11"));
+        });
         connect(m_refreshClassBtn, &QPushButton::clicked, this, [this]{
             {
                 QSignalBlocker deptBlocker(m_regDeptCombo);
@@ -3535,6 +3635,11 @@ void MainWindow::buildUi()
         m_networkPortSpin->setToolTip(QStringLiteral(
             "管理端与登记端必须使用相同端口；保存后会自动重启当前网络连接"));
         networkForm->addRow(QStringLiteral("局域网监听端口:"), m_networkPortSpin);
+        m_settingsConnectionHost = new QWidget;
+        auto *settingsConnectionLayout = new QVBoxLayout(m_settingsConnectionHost);
+        settingsConnectionLayout->setContentsMargins(0, 0, 0, 0);
+        m_settingsConnectionHost->hide();
+        networkForm->addRow(m_settingsConnectionHost);
         m_deleteTaskPasswordEdit = new QLineEdit(m_deleteTaskPassword);
         m_deleteTaskPasswordEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
         m_deleteTaskPasswordEdit->setClearButtonEnabled(true);
@@ -9781,11 +9886,13 @@ void MainWindow::applyRole(int role)
         logOperation(QStringLiteral("切换数据库"), dbPath);
     }
 
-    // Tab 可见性: 主机=人员管理/胸卡制作/打印任务/日志/设置; 从机=登记/日志/设置
+    // Tab 可见性: 管理端=人员管理/胸卡制作/打印任务/日志/设置;
+    // 登记端=自助登记/本地登记记录/日志/设置。
     m_tabs->setTabVisible(0, m_role == 0);
     m_tabs->setTabVisible(1, m_role == 0);
     m_tabs->setTabVisible(m_tabIndexTask, m_role == 0);
     m_tabs->setTabVisible(m_tabIndexReg, m_role == 1);
+    m_tabs->setTabVisible(m_tabIndexRegRecords, m_role == 1);
 
     // Tab 样式始终由 applyTheme() 统一管理，从机不再强制白底黑字。
     m_tabs->setStyleSheet(QString());
@@ -9842,6 +9949,8 @@ void MainWindow::applyRole(int role)
         // 等收到 welcome 后由 onClientReadyChanged 统一拉取，
         // 避免 TCP 连接中连续弹“未连接主机”提示。
     }
+
+    updateRegistrationConnectionPlacement();
 
     saveSettings();
     if (m_trayIcon) applyTraySettings();
@@ -11381,22 +11490,31 @@ void MainWindow::updateRegistrationFormState()
     if (amount.endsWith(QLatin1Char('.'))) amount.chop(1);
     m_regPaymentPreview->setText(QStringLiteral("需付款：%1 元").arg(amount));
 
+    const bool hasName = m_regNameEdit && !m_regNameEdit->text().trimmed().isEmpty();
+    const bool hasPickedPerson = m_regPickedId > 0;
+    const bool hasDepartment = m_regDeptCombo
+        && !m_regDeptCombo->currentText().trimmed().isEmpty();
+    const bool hasClass = m_regClassCombo
+        && !m_regClassCombo->currentText().trimmed().isEmpty();
     QStringList missing;
-    if (!m_regNameEdit || m_regNameEdit->text().trimmed().isEmpty())
+    if (!hasName)
         missing << QStringLiteral("姓名");
-    if (m_regPickedId <= 0)
+    if (!hasPickedPerson)
         missing << QStringLiteral("人员档案（请从候选中选择）");
-    if (!m_regDeptCombo || m_regDeptCombo->currentText().trimmed().isEmpty())
+    if (!hasDepartment)
         missing << QStringLiteral("专业部");
-    if (!m_regClassCombo || m_regClassCombo->currentText().trimmed().isEmpty())
+    if (!hasClass)
         missing << QStringLiteral("班级");
     const QString reason = m_regReasonCombo ? m_regReasonCombo->currentData().toString() : QString();
-    if (reason.isEmpty()) missing << QStringLiteral("原因");
+    const bool hasReason = !reason.isEmpty();
+    if (!hasReason) missing << QStringLiteral("原因");
+    bool newClassComplete = true;
     if (reason == QStringLiteral("更换班级")) {
         const QString originalClass = m_regClassCombo
             ? m_regClassCombo->currentText().trimmed() : QString();
         const QString newClass = m_regNewClassCombo
             ? m_regNewClassCombo->currentText().trimmed() : QString();
+        newClassComplete = !newClass.isEmpty() && newClass != originalClass;
         if (newClass.isEmpty()) missing << QStringLiteral("新班级");
         else if (newClass == originalClass) missing << QStringLiteral("与原班级不同的新班级");
     }
@@ -11412,13 +11530,97 @@ void MainWindow::updateRegistrationFormState()
         }
         if (!hasOriginalBoarding) missing << QStringLiteral("原走读/住宿信息");
     }
-    if (reasonRequiresProof(reason)
-        && (!m_regProofEdit || m_regProofEdit->text().trimmed().isEmpty()))
+    const bool proofRequired = reasonRequiresProof(reason);
+    const bool proofComplete = m_regProofEdit
+        && !m_regProofEdit->text().trimmed().isEmpty();
+    if (proofRequired && !proofComplete)
         missing << QStringLiteral("证明");
+
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    auto setRequiredState = [dark](QWidget *field, bool required, bool complete) {
+        if (!field) return;
+        const QString state = !required ? QStringLiteral("optional")
+                              : complete ? QStringLiteral("complete")
+                                         : QStringLiteral("missing");
+        field->setProperty("registrationState", state);
+        if (!required) {
+            field->setStyleSheet(QString());
+            field->setToolTip(QString());
+            return;
+        }
+        const QString border = complete ? QStringLiteral("#2ea866")
+                                        : QStringLiteral("#d98216");
+        const QString background = complete
+            ? (dark ? QStringLiteral("rgba(46,168,102,0.14)")
+                    : QStringLiteral("rgba(46,168,102,0.08)"))
+            : (dark ? QStringLiteral("rgba(217,130,22,0.15)")
+                    : QStringLiteral("rgba(217,130,22,0.09)"));
+        field->setStyleSheet(QStringLiteral(
+            "border:2px solid %1;border-radius:7px;background:%2;padding:5px 9px;")
+                .arg(border, background));
+        field->setToolTip(complete ? QStringLiteral("必填项：已完成")
+                                   : QStringLiteral("必填项：待填写"));
+    };
+    setRequiredState(m_regDeptCombo, true, hasDepartment);
+    setRequiredState(m_regClassCombo, true, hasClass);
+    setRequiredState(m_regNameEdit, true, hasName && hasPickedPerson);
+    setRequiredState(m_regReasonCombo, true, hasReason);
+    setRequiredState(m_regNewClassCombo, reason == QStringLiteral("更换班级"),
+                     newClassComplete);
+    setRequiredState(m_regProofEdit, proofRequired, proofComplete);
+
+    if (m_regCompletionLabel) {
+        if (missing.isEmpty()) {
+            m_regCompletionLabel->setText(QStringLiteral("✓ 必填信息已完成，可以登记"));
+            m_regCompletionLabel->setStyleSheet(QStringLiteral(
+                "color:#2ea866;font-size:12px;font-weight:700;padding:2px 0 8px 0;"));
+        } else {
+            m_regCompletionLabel->setText(
+                QStringLiteral("还需填写：%1").arg(missing.join(QStringLiteral("、"))));
+            m_regCompletionLabel->setStyleSheet(QStringLiteral(
+                "color:#d98216;font-size:12px;font-weight:700;padding:2px 0 8px 0;"));
+        }
+    }
     m_submitRegBtn->setEnabled(missing.isEmpty());
     m_submitRegBtn->setToolTip(missing.isEmpty()
         ? QStringLiteral("登记并进入付款流程")
         : QStringLiteral("请补全：%1").arg(missing.join(QStringLiteral("、"))));
+}
+
+void MainWindow::updateRegistrationConnectionPlacement()
+{
+    if (!m_regConnectionGroup || !m_regConnectionHost || !m_settingsConnectionHost)
+        return;
+    const bool connected = m_netClient && m_netClient->isReady();
+    QWidget *destination = connected ? m_settingsConnectionHost : m_regConnectionHost;
+    m_regConnectionGroup->setTitle(connected ? QStringLiteral("管理端连接")
+                                             : QStringLiteral("连接管理端后开始登记"));
+    if (m_regConnectionGroup->parentWidget() != destination) {
+        m_regConnectionGroup->setParent(destination);
+        if (auto *layout = qobject_cast<QVBoxLayout *>(destination->layout()))
+            layout->addWidget(m_regConnectionGroup);
+    }
+    m_regConnectionGroup->show();
+    m_regConnectionHost->setVisible(m_role == 1 && !connected);
+    m_settingsConnectionHost->setVisible(m_role == 1 && connected);
+}
+
+void MainWindow::showRegistrationSuccess(const QString &name, bool paid, bool online)
+{
+    if (!m_regSuccessBanner) return;
+    const int generation = ++m_regSuccessGeneration;
+    const QString state = paid
+        ? (online ? QStringLiteral("已付款并提交至管理端")
+                  : QStringLiteral("已付款，记录将在联网后自动提交"))
+        : QStringLiteral("已保存为未付款记录，可在“登记记录”中继续处理");
+    m_regSuccessBanner->setText(
+        QStringLiteral("✓ 登记成功\n%1 · %2").arg(name, state));
+    m_regSuccessBanner->show();
+    m_regSuccessBanner->raise();
+    QTimer::singleShot(5000, this, [this, generation] {
+        if (generation == m_regSuccessGeneration && m_regSuccessBanner)
+            m_regSuccessBanner->hide();
+    });
 }
 
 int MainWindow::paymentAmountCents(const QStringList &accessories) const
@@ -11551,6 +11753,7 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
     } else {
         showTempStatus(QStringLiteral("未付款记录已暂存在登记端，双击该记录可继续付款"));
     }
+    showRegistrationSuccess(task.name, task.paid, online);
 
     if (resetForm) {
         {
@@ -12066,6 +12269,7 @@ void MainWindow::updateConnectUi()
         else
             m_connStateLabel->setStyleSheet(QStringLiteral("color:#888;"));
     }
+    updateRegistrationConnectionPlacement();
 }
 
 QVector<QPair<QString, QString>> MainWindow::localTaskPairs() const
