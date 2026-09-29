@@ -50,6 +50,7 @@ add_executable(BadgeSystem WIN32
     tableheaderbehavior.cpp
     mainwindow.h
     mainwindow.cpp
+    mainwindow_history.cpp
     resources.qrc
 )
 
