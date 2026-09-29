@@ -1323,7 +1323,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
                      QStringLiteral("management"), Qt::CaseInsensitive) == 0 ? 0 : 1;
         m_themeMode = qEnvironmentVariable("BADGE_UI_PREVIEW_THEME").compare(
                           QStringLiteral("light"), Qt::CaseInsensitive) == 0 ? 0 : 1;
-        m_backdropType = 0;
+        m_backdropType = qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_BACKDROP")
+            ? qBound(0, qEnvironmentVariableIntValue("BADGE_UI_PREVIEW_BACKDROP"), 5)
+            : 0;
         m_slaveHost.clear(); // UI 截图不对局域网主机发起连接
     }
 
@@ -1450,6 +1452,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     // 应用已保存的外观设置 (主题 + Windows 窗口背景)
     applyTheme(m_themeMode);
     applyWindowBackdrop(m_backdropType);
+    if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_THEME_SWITCH")) {
+        const int alternateTheme = m_themeMode == 1 ? 0 : 1;
+        applyTheme(alternateTheme);
+        applyTheme(m_themeMode);
+    }
 
     // 主从机角色: Tab 可见性 + 网络启停 + 角色相关刷新 (内部会 saveSettings)
     applyRole(m_role);
@@ -2384,6 +2391,10 @@ void MainWindow::showTempStatus(const QString &msg)
 void MainWindow::buildUi()
 {
     m_tabs = new QTabWidget;
+    m_tabs->setObjectName(QStringLiteral("mainWorkspaceTabs"));
+    // Mica/Acrylic 会让顶层窗口透明；标签栏右侧的空白区域必须由 QTabWidget
+    // 自己绘制实色背景，否则亮暗主题切换后会露出上一帧的白色后备缓冲。
+    m_tabs->setAttribute(Qt::WA_StyledBackground, true);
     setCentralWidget(m_tabs);
     const auto enableHeaderSelectAll = [](QTableWidget *table) {
         enableCheckableHeaderToggle(table);
@@ -7364,6 +7375,13 @@ void MainWindow::onRestorePoints()
     dialog.exec();
 }
 
+static QString inferredCohortFromClassName(const QString &className)
+{
+    const QRegularExpressionMatch match =
+        QRegularExpression(QStringLiteral("^(\\d{2})")).match(className.trimmed());
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
 // focusField: 打开后自动聚焦的字段(人员表列号: 1届数 2专业部 3班级 4姓名 5性别 6走读住宿 7照片; -1=不聚焦)
 static Student studentDialog(QWidget *parent, DbManager &db, const Student *src = nullptr,
                              int focusField = -1)
@@ -7376,6 +7394,8 @@ static Student studentDialog(QWidget *parent, DbManager &db, const Student *src 
     dlg->resize(440, 400);
     auto *fl = new QFormLayout(dlg);
     auto *eCohort = new QLineEdit(s.cohort);
+    if (!src)
+        eCohort->setPlaceholderText(QStringLiteral("留空时自动取班级开头两位数字"));
 
     // 专业部: 下拉（从已有专业部选，支持输入过滤候选）
     auto *eDept = new QComboBox;
@@ -7456,6 +7476,8 @@ static Student studentDialog(QWidget *parent, DbManager &db, const Student *src 
     // 班级变化 → 自动查询对应专业部并回填 (若唯一)
     QObject::connect(eClass, &QComboBox::currentTextChanged, dlg, [&](const QString &newClass){
         QString cls = newClass.trimmed();
+        if (!src && eCohort->text().trimmed().isEmpty())
+            eCohort->setText(inferredCohortFromClassName(cls));
         if (cls.isEmpty()) { deptHint->setText(QStringLiteral("提示: 选择班级后将自动匹配专业部")); return; }
         QSqlQuery q(db.database());
         q.prepare(QStringLiteral("SELECT DISTINCT department FROM students WHERE class_name=? AND department<>''"));
@@ -7496,6 +7518,9 @@ static Student studentDialog(QWidget *parent, DbManager &db, const Student *src 
         out.cohort = eCohort->text().trimmed();
         out.department = eDept->currentText().trimmed();
         out.className = eClass->currentText().trimmed();
+        // 新增人员允许省略届数：优先保留手填值，仅在空值时从班级开头提取两位数字。
+        if (!src && out.cohort.isEmpty())
+            out.cohort = inferredCohortFromClassName(out.className);
         // 保存前再做一次班级→专业部联动兜底, 确保关联正确
         if (!out.className.isEmpty() && out.department.isEmpty()) {
             QSqlQuery q(db.database());
@@ -9654,6 +9679,7 @@ void MainWindow::applyTheme(int themeMode)
         // 不再给 QLineEdit/QComboBox/QSpinBox 设置背景边框,
         // 避免 editable 下拉框/数字框的内嵌编辑框被二次套用样式导致文字与边框重叠
         qApp->setStyleSheet(QStringLiteral(
+            "QTabWidget#mainWorkspaceTabs{background:#1e1e1e;}"
             "QMenuBar{background:#1e1e1e;color:#d4d4d4;}"
             "QMenuBar::item:selected{background:#3c3c3c;}"
             "QMenu{background:#252526;color:#d4d4d4;border:1px solid #3c3c3c;}"
@@ -9666,6 +9692,7 @@ void MainWindow::applyTheme(int themeMode)
             // 页面容器必须填充实心背景: 透明背景(Mica/Acrylic)下若 pane 透明, 切换标签页时
             // 旧页面内容不擦除会残留堆叠(日志页在最底层/控件相互覆盖)
             "QTabWidget::pane{background:#1e1e1e;border:1px solid #3c3c3c;}"
+            "QTabBar{background:#1e1e1e;}"
             "QTabBar::tab{background:#2d2d30;color:#969696;padding:6px 14px;border:none;}"
             "QTabBar::tab:selected{background:#1e1e1e;color:#ffffff;}"
             "QComboBox QAbstractItemView{background:#252526;color:#d4d4d4;selection-background-color:#094771;}"
@@ -9706,6 +9733,7 @@ void MainWindow::applyTheme(int themeMode)
         // 亮色: 状态栏 VSCode 蓝 + 页面容器实心白底(防止透明背景下切换标签页残留覆盖)
         //       + 表格选中柔和淡蓝
         qApp->setStyleSheet(QStringLiteral(
+            "QTabWidget#mainWorkspaceTabs{background:#ffffff;}"
             "QStatusBar{background:#007acc;color:#ffffff;}"
             "QTabWidget::pane{background:#ffffff;border:1px solid #e0e0e0;}"
             "QTabBar{background:#f3f3f3;}"
@@ -9725,9 +9753,20 @@ void MainWindow::applyTheme(int themeMode)
     }
 
     if (m_tabs && m_tabs->tabBar()) {
+        QPalette tabPalette = m_tabs->palette();
+        const QColor workspaceColor = dark ? QColor(30, 30, 30) : QColor(255, 255, 255);
+        tabPalette.setColor(QPalette::Window, workspaceColor);
+        tabPalette.setColor(QPalette::Base, workspaceColor);
+        m_tabs->setPalette(tabPalette);
+        m_tabs->setAutoFillBackground(true);
+        m_tabs->tabBar()->setPalette(tabPalette);
+        m_tabs->tabBar()->setAutoFillBackground(true);
         m_tabs->tabBar()->style()->unpolish(m_tabs->tabBar());
         m_tabs->tabBar()->style()->polish(m_tabs->tabBar());
+        m_tabs->style()->unpolish(m_tabs);
+        m_tabs->style()->polish(m_tabs);
         m_tabs->tabBar()->update();
+        m_tabs->update();
     }
 
     // 强制全窗口(含子控件)重绘, 消除切换残留/重叠
