@@ -56,6 +56,8 @@ add_executable(BadgeSystem WIN32
     mainwindow_roster.cpp
     mainwindow_spreadsheet.cpp
     mainwindow_database.cpp
+    mainwindow_layout.cpp
+    mainwindow_settings.cpp
     resources.qrc
 )
 
