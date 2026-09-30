@@ -58,6 +58,11 @@ add_executable(BadgeSystem WIN32
     mainwindow_database.cpp
     mainwindow_layout.cpp
     mainwindow_settings.cpp
+    mainwindow_personnel_ui.cpp
+    badgetaglineedit.h
+    badgetaglineedit.cpp
+    combofilter.h
+    combofilter.cpp
     printpreviewdialog.h
     printpreviewdialog.cpp
     roledialog.h
@@ -139,6 +144,17 @@ if(BUILD_TESTING)
     target_link_libraries(BadgePrintPreviewTests PRIVATE Qt6::Widgets Qt6::PrintSupport)
     add_test(NAME BadgePrintPreviewTests COMMAND BadgePrintPreviewTests)
     set_tests_properties(BadgePrintPreviewTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_executable(BadgeFilterWidgetsTests
+        tests/badge_filter_widgets_test.cpp
+        badgetaglineedit.h
+        badgetaglineedit.cpp
+        combofilter.h
+        combofilter.cpp
+    )
+    target_include_directories(BadgeFilterWidgetsTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeFilterWidgetsTests PRIVATE Qt6::Widgets)
+    add_test(NAME BadgeFilterWidgetsTests COMMAND BadgeFilterWidgetsTests)
+    set_tests_properties(BadgeFilterWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")

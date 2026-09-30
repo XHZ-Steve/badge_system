@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "badgetaglineedit.h"
+#include "combofilter.h"
 #include "printpreviewdialog.h"
 #include "roledialog.h"
 #include "networkaddresses.h"
@@ -140,171 +142,6 @@ QString proofStorageKey(const QString &taskKey);
 QByteArray normalizedProofImage(const QString &path, QString *error);
 bool prepareRegistrationProof(TaskProto::PrintTask *task, const QString &databaseDir,
                               QString *error);
-}
-
-// 可编辑下拉框中的多值标签。QLineEdit 本身只保存正在输入的检索文字，
-// 已确认的筛选值独立保存为 tags，因此光标自然位于最后一个标签之后。
-class BadgeTagLineEdit : public QLineEdit
-{
-public:
-    explicit BadgeTagLineEdit(QWidget *parent = nullptr) : QLineEdit(parent)
-    {
-        setMouseTracking(true);
-        updateTagGeometry();
-    }
-    const QStringList &tags() const { return m_tags; }
-    void addTag(const QString &value)
-    {
-        const QString tag = value.trimmed();
-        if (tag.isEmpty()) return;
-        if (m_tags.isEmpty()) {
-            m_savedPlaceholder = placeholderText();
-            setPlaceholderText(QString());
-        }
-        const bool inserted = !m_tags.contains(tag);
-        if (inserted) m_tags.append(tag);
-        clear();
-        updateTagGeometry();
-        if (inserted && m_changed) m_changed();
-        // QComboBox/QCompleter 可能在 activated 回调返回后再次回填候选文字。
-        // 延迟到本轮事件结束统一归一化，保证输入区只留下 tag。
-        QTimer::singleShot(0, this, [this] {
-            QWidget *ancestor = parentWidget();
-            while (ancestor && !qobject_cast<QComboBox *>(ancestor)) ancestor = ancestor->parentWidget();
-            auto *combo = qobject_cast<QComboBox *>(ancestor);
-            if (combo) combo->blockSignals(true);
-            clear();
-            if (combo) {
-                combo->setCurrentIndex(-1);
-                combo->clearEditText();
-                combo->blockSignals(false);
-            }
-        });
-    }
-    void clearTags(bool notify = true)
-    {
-        if (m_tags.isEmpty()) return;
-        m_tags.clear();
-        setPlaceholderText(m_savedPlaceholder);
-        updateTagGeometry();
-        if (notify && m_changed) m_changed();
-    }
-    void setTagsChangedCallback(std::function<void()> callback) { m_changed = std::move(callback); }
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        QLineEdit::paintEvent(event);
-        if (m_tags.isEmpty()) return;
-
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        for (int i = 0; i < m_tags.size(); ++i) {
-            const QRect chip = tagRect(i);
-            painter.setPen(QPen(palette().color(QPalette::Highlight).lighter(125), 1));
-            painter.setBrush(palette().brush(QPalette::Highlight));
-            painter.drawRoundedRect(chip, 4, 4);
-            painter.setPen(palette().color(QPalette::HighlightedText));
-            painter.drawText(chip.adjusted(9, 0, -20, 0), Qt::AlignVCenter | Qt::AlignLeft, m_tags[i]);
-            painter.drawText(chip.adjusted(chip.width() - 21, 0, -5, 0), Qt::AlignCenter, QStringLiteral("×"));
-        }
-    }
-
-    void mousePressEvent(QMouseEvent *event) override
-    {
-        if (event->button() == Qt::LeftButton) {
-            for (int i = 0; i < m_tags.size(); ++i) {
-                const QRect chip = tagRect(i);
-                if (chip.contains(event->pos())) {
-                    m_tags.removeAt(i);
-                    if (m_tags.isEmpty()) setPlaceholderText(m_savedPlaceholder);
-                    updateTagGeometry();
-                    if (m_changed) m_changed();
-                    event->accept();
-                    return;
-                }
-            }
-        }
-        QLineEdit::mousePressEvent(event);
-    }
-
-    void mouseMoveEvent(QMouseEvent *event) override
-    {
-        QLineEdit::mouseMoveEvent(event);
-        for (int i = 0; i < m_tags.size(); ++i) {
-            if (tagRect(i).contains(event->pos())) {
-                setCursor(Qt::PointingHandCursor);
-                return;
-            }
-        }
-        setCursor(Qt::IBeamCursor);
-    }
-
-    void keyPressEvent(QKeyEvent *event) override
-    {
-        if (text().isEmpty() && !m_tags.isEmpty()
-            && (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
-            m_tags.removeLast();
-            if (m_tags.isEmpty()) setPlaceholderText(m_savedPlaceholder);
-            updateTagGeometry();
-            if (m_changed) m_changed();
-            event->accept();
-            return;
-        }
-        QLineEdit::keyPressEvent(event);
-    }
-
-    void focusOutEvent(QFocusEvent *event) override
-    {
-        QString pending = text().trimmed();
-        const bool popupVisible = completer() && completer()->popup() && completer()->popup()->isVisible();
-        const bool tabbing = event->reason() == Qt::TabFocusReason
-                             || event->reason() == Qt::BacktabFocusReason;
-        // Tab 的实际派发顺序会因平台样式而不同；失焦是最终可靠边界。
-        // 即使补全弹窗抢先截获了按键，也从当前高亮项取值并强制转成 tag。
-        if (tabbing && completer() && completer()->popup()) {
-            const QModelIndex current = completer()->popup()->currentIndex();
-            if (current.isValid()) pending = current.data(Qt::DisplayRole).toString().trimmed();
-            completer()->popup()->hide();
-        }
-        if (!pending.isEmpty() && (tabbing || !popupVisible)) addTag(pending);
-        QLineEdit::focusOutEvent(event);
-    }
-
-    void resizeEvent(QResizeEvent *event) override { QLineEdit::resizeEvent(event); updateTagGeometry(); }
-
-private:
-    QRect tagRect(int index) const
-    {
-        int x = 6;
-        for (int i = 0; i < index; ++i)
-            x += fontMetrics().horizontalAdvance(m_tags[i]) + 34;
-        const int wanted = fontMetrics().horizontalAdvance(m_tags.value(index)) + 30;
-        const int widthLeft = qMax(30, width() - x - 6);
-        return QRect(x, 2, qMin(wanted, widthLeft), qMax(20, height() - 6));
-    }
-    void updateTagGeometry()
-    {
-        int occupied = 5;
-        for (const QString &tag : m_tags)
-            occupied += fontMetrics().horizontalAdvance(tag) + 34;
-        setTextMargins(qMin(occupied, qMax(5, width() - 36)), 0, 0, 0);
-        update();
-    }
-    QStringList m_tags;
-    QString m_savedPlaceholder;
-    std::function<void()> m_changed;
-};
-
-static BadgeTagLineEdit *comboTagEdit(QComboBox *combo)
-{
-    return dynamic_cast<BadgeTagLineEdit *>(combo ? combo->lineEdit() : nullptr);
-}
-
-static QStringList comboTags(QComboBox *combo)
-{
-    if (auto *edit = comboTagEdit(combo)) return edit->tags();
-    return {};
 }
 
 static bool matchesAnyTag(const QString &value, const QStringList &tags)
@@ -1603,106 +1440,6 @@ void MainWindow::captureProofWithCamera()
 
 // ========== 辅助 ==========
 
-// 事件过滤器: 装在 completer 所属的 QLineEdit 上 (焦点一直在输入框, 装弹窗上拦不到)
-//   上下键: 只移动列表高亮 —— 输入框文字保持用户输入不动, 列表保持打开;
-//           (绝不把候选串预览进输入框: 否则 textChanged 触发重新搜索, 名单会变空白)
-//   Enter : 才把高亮候选确认进输入框 —— 关列表、填入候选串并走 _q_complete
-//           (与鼠标点击同一逻辑: emit activated → 从机带出专业部/班级/性别/住宿)
-// 候选开着但未高亮任何项时按 Enter: 关列表并放行 (视为提交表单)
-class ComboKeyFilter : public QObject
-{
-    QCompleter *m_comp;
-    QLineEdit *m_le;
-    std::function<void(const QString &)> m_confirmed;
-public:
-    explicit ComboKeyFilter(QLineEdit *target, QCompleter *comp,
-                            std::function<void(const QString &)> confirmed = {})
-        : QObject(target), m_comp(comp), m_le(target), m_confirmed(std::move(confirmed)) {}
-protected:
-    bool eventFilter(QObject *, QEvent *event) override
-    {
-        if (event->type() != QEvent::KeyPress) return false;
-        auto *ke = static_cast<QKeyEvent*>(event);
-        if (ke->key() != Qt::Key_Up && ke->key() != Qt::Key_Down
-            && ke->key() != Qt::Key_Return && ke->key() != Qt::Key_Enter
-            && ke->key() != Qt::Key_Tab) return false;
-        auto *popup = m_comp ? m_comp->popup() : nullptr;
-        if (!popup || !popup->model()) return false;
-
-        // Enter/Tab: 确认当前高亮项 (Tab 候选关着时放行走默认切换焦点)
-        if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter
-            || ke->key() == Qt::Key_Tab) {
-            if (!popup->isVisible()) return false; // 候选关着: 放行 (提交表单/切换焦点)
-            QModelIndex idx = popup->currentIndex();
-            popup->hide();   // 先关弹窗, 避免 hide 时把输入框文字恢复为前缀
-            if (!idx.isValid()) return false; // 没高亮任何项: 放行 (提交表单)
-            const QString selected = idx.data(Qt::DisplayRole).toString();
-            if (m_confirmed) {
-                // 多标签框由这里唯一确认候选，避免 QComboBox activated、QCompleter 和
-                // returnPressed 三条链路重复写入，造成“标签 + 普通文字”并存。
-                m_confirmed(selected);
-                if (ke->key() == Qt::Key_Tab && m_le) {
-                    QTimer::singleShot(0, m_le, [lineEdit = m_le] {
-                        QWidget *owner = lineEdit->parentWidget();
-                        while (owner && !qobject_cast<QComboBox *>(owner)) owner = owner->parentWidget();
-                        if (!owner) owner = lineEdit;
-                        QWidget *next = owner->nextInFocusChain();
-                        while (next && next != owner
-                               && (owner->isAncestorOf(next)
-                                   || !(next->focusPolicy() & Qt::TabFocus)
-                                   || !next->isEnabled() || !next->isVisible()))
-                            next = next->nextInFocusChain();
-                        if (next && next != owner) next->setFocus(Qt::TabFocusReason);
-                    });
-                }
-                return true;
-            }
-            // 填入候选显示串 (屏蔽信号避免 textChanged 触发再次搜索;
-            // _q_complete emit activated → 应用槽会重置为纯姓名/联动班级)
-            if (m_le) {
-                const bool prev = m_le->blockSignals(true);
-                m_le->setText(idx.data(Qt::DisplayRole).toString());
-                m_le->blockSignals(prev);
-            }
-            QMetaObject::invokeMethod(m_comp, "_q_complete", Qt::DirectConnection,
-                                      Q_ARG(QModelIndex, idx));
-            return true;
-        }
-
-        // 只移动高亮, 输入框文字不动:
-        // 必须屏蔽 selectionModel 信号, 否则 completer emit highlighted 会把候选串
-        // 自动填进输入框 (等同预览, 会触发重新搜索导致名单变空白) 并导致列表关闭。
-        auto moveHighlight = [popup](int row) {
-            const QModelIndex idx = popup->model()->index(row, 0);
-            auto *sel = popup->selectionModel();
-            if (sel) {
-                const bool blocked = sel->blockSignals(true);
-                popup->setCurrentIndex(idx);
-                sel->blockSignals(blocked);
-            } else {
-                popup->setCurrentIndex(idx);
-            }
-        };
-
-        if (!popup->isVisible()) {
-            // 候选未弹出: 自己弹出并高亮首项(按下)或末项(按上)
-            m_comp->complete();
-            const int n = popup->model()->rowCount();
-            if (n > 0) moveHighlight(ke->key() == Qt::Key_Down ? 0 : n - 1);
-            return true;
-        }
-
-        // 候选已弹出: 只移动高亮, 列表保持打开, 输入框文字不变
-        const int n = popup->model()->rowCount();
-        if (n <= 0) return true;
-        int row = popup->currentIndex().isValid() ? popup->currentIndex().row() : -1;
-        if (ke->key() == Qt::Key_Up) row = (row <= 0) ? n - 1 : row - 1;
-        else                        row = (row >= n - 1) ? 0 : row + 1;
-        moveHighlight(row);
-        return true;
-    }
-};
-
 static void setSpin(QSpinBox *s, int v, int min, int max)
 {
     s->setRange(min, max);
@@ -1715,54 +1452,6 @@ static QSpinBox *makeSpin(int v, int min, int max)
     auto *s = new QSpinBox;
     setSpin(s, v, min, max);
     return s;
-}
-
-// 让下拉菜单支持"点击后直接输入文字过滤候选" (子串匹配), 选择/回车后生效
-static void enableComboFilter(QComboBox *cb)
-{
-    cb->setEditable(true);
-    cb->setInsertPolicy(QComboBox::NoInsert); // 输入内容不加入列表
-    auto *completer = new QCompleter(cb->model(), cb);
-    completer->setCaseSensitivity(Qt::CaseInsensitive);
-    completer->setCompletionMode(QCompleter::PopupCompletion);
-    completer->setFilterMode(Qt::MatchContains); // 输入的子串匹配候选
-    cb->setCompleter(completer);
-    // 下拉项被重建(clear/addItem)后同步 completer 的数据源
-    QObject::connect(cb->model(), &QAbstractItemModel::modelReset, cb, [cb, completer]{
-        completer->setModel(cb->model());
-    });
-    // 上下键只移动高亮, 不立即填充到 combo (按 Enter/Tab 才确认选中)
-    // 注意: 过滤器必须装在 combo 的 lineEdit 上 (焦点在那里, 装 popup 上拦不到 completer)
-    if (auto *le = cb->lineEdit()) {
-        std::function<void(const QString &)> confirmed;
-        if (auto *tag = comboTagEdit(cb)) {
-            confirmed = [cb, tag](const QString &value) {
-                cb->blockSignals(true);
-                cb->setCurrentIndex(-1);
-                cb->clearEditText();
-                cb->blockSignals(false);
-                tag->addTag(value);
-            };
-            QObject::connect(completer, QOverload<const QString &>::of(&QCompleter::activated),
-                             cb, confirmed);
-        }
-        le->installEventFilter(new ComboKeyFilter(le, completer, std::move(confirmed)));
-    }
-}
-
-// 读取筛选下拉的值: 已选中项用其 data; 直接输入未选中时在候选中做包含匹配取首个匹配项
-// (allLabel 为该下拉"全部"项的显示文本)
-static QString comboFilterValue(QComboBox *cb, const QString &allLabel)
-{
-    if (cb->currentIndex() >= 0)
-        return cb->currentData().toString();
-    QString t = cb->currentText().trimmed();
-    if (t.isEmpty() || t == allLabel) return QString();
-    for (int i = 0; i < cb->count(); ++i) {
-        if (cb->itemText(i).contains(t, Qt::CaseInsensitive))
-            return cb->itemData(i).toString();
-    }
-    return QString(); // 输入无匹配候选, 视为"全部"
 }
 
 void MainWindow::logOperation(const QString &op, const QString &detail)
@@ -1839,159 +1528,7 @@ void MainWindow::buildUi()
     // 自己绘制实色背景，否则亮暗主题切换后会露出上一帧的白色后备缓冲。
     m_tabs->setAttribute(Qt::WA_StyledBackground, true);
     setCentralWidget(m_tabs);
-    const auto enableHeaderSelectAll = [](QTableWidget *table) {
-        enableCheckableHeaderToggle(table);
-    };
-
-    // ======================= TAB1 人员管理 =======================
-    {
-        auto *w = new QWidget;
-        auto *root = new QVBoxLayout(w);
-
-        // 顶部筛选 + 操作
-        auto *top = new QHBoxLayout;
-        top->addWidget(new QLabel(QStringLiteral("专业部:")));
-        m_deptCombo = new QComboBox;
-        m_deptCombo->setMinimumWidth(160);
-        top->addWidget(m_deptCombo);
-
-        top->addWidget(new QLabel(QStringLiteral("性别:")));
-        m_genderCombo = new QComboBox;
-        m_genderCombo->addItem(QStringLiteral("全部"), QString());
-        m_genderCombo->addItem(QStringLiteral("男"), QStringLiteral("男"));
-        m_genderCombo->addItem(QStringLiteral("女"), QStringLiteral("女"));
-        top->addWidget(m_genderCombo);
-
-        top->addWidget(new QLabel(QStringLiteral("走读/住宿:")));
-        m_boardingCombo = new QComboBox;
-        m_boardingCombo->addItem(QStringLiteral("全部"), QString());
-        m_boardingCombo->addItem(QStringLiteral("走读"), QStringLiteral("走读"));
-        m_boardingCombo->addItem(QStringLiteral("住宿"), QStringLiteral("住宿"));
-        top->addWidget(m_boardingCombo);
-
-        // 下拉支持直接输入文字过滤候选
-        enableComboFilter(m_deptCombo);
-        enableComboFilter(m_genderCombo);
-        enableComboFilter(m_boardingCombo);
-
-        top->addWidget(new QLabel(QStringLiteral("搜索:")));
-        m_searchEdit = new QLineEdit;
-        m_searchEdit->setPlaceholderText(QStringLiteral("姓名/班级/专业部关键字(空格分隔多词)"));
-        top->addWidget(m_searchEdit, 1); // 搜索框拉长占据弹性空间
-
-        // 顶部按钮: 保留常用四个靠右排版, 其余功能折叠进"更多"菜单
-        m_addBtn = new QPushButton(QStringLiteral("添加"));
-        m_editBtn = new QPushButton(QStringLiteral("编辑"));
-        m_delBtn = new QPushButton(QStringLiteral("删除勾选"));
-        m_makeBadgeBtn = new QPushButton(QStringLiteral("制作胸卡 →"));
-        m_makeBadgeBtn->setToolTip(QStringLiteral("将勾选的学生发送到「胸卡制作」页并自动勾选, 便于直接预览/导出/打印"));
-        m_makeBadgeBtn->setStyleSheet(QStringLiteral("font-weight:bold;color:#fff;background:#2f7cd6;padding:4px 12px;border-radius:3px;"));
-        top->addWidget(m_addBtn);
-        top->addWidget(m_editBtn);
-        top->addWidget(m_delBtn);
-        top->addWidget(m_makeBadgeBtn);
-
-        root->addLayout(top);
-
-        // 表格
-        m_table = new QTableWidget(0, 8);
-        preserveTableStatusOnSelection(m_table);
-        m_table->setHorizontalHeaderLabels({
-            QStringLiteral("勾选"),
-            QStringLiteral("届数"),
-            QStringLiteral("专业部"),
-            QStringLiteral("班级"),
-            QStringLiteral("姓名"),
-            QStringLiteral("性别"),
-            QStringLiteral("走读/住宿"),
-            QStringLiteral("照片路径")
-        });
-        m_table->verticalHeader()->setVisible(false);
-        // 单元格级选择: 支持单独选中某个值, 配合右键/滑动批量操作
-        m_table->setSelectionBehavior(QAbstractItemView::SelectItems);
-        m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        m_table->setContextMenuPolicy(Qt::CustomContextMenu);
-        auto *personHeader = m_table->horizontalHeader();
-        personHeader->setSectionResizeMode(QHeaderView::Interactive);
-        personHeader->setMinimumSectionSize(40);
-        personHeader->setStretchLastSection(true);
-        const int personWidths[] = {48, 72, 160, 150, 110, 70, 100, 320};
-        for (int column = 0; column < m_table->columnCount(); ++column)
-            m_table->setColumnWidth(column, personWidths[column]);
-        // 启用表头点击排序; 勾选列(第0列)不参与排序
-        m_table->setSortingEnabled(true);
-        m_table->horizontalHeader()->setSectionsClickable(true);
-        m_table->horizontalHeader()->setSortIndicatorShown(true);
-        m_table->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
-        m_table->sortItems(1, Qt::AscendingOrder);
-        enableHeaderSelectAll(m_table);
-        m_table->horizontalHeaderItem(7)->setToolTip(
-            QStringLiteral("悬停预览；Ctrl+滚轮调整大小；Ctrl+单击在资源管理器中定位"));
-        m_table->installEventFilter(this);
-        m_photoHoverHintTimer.setSingleShot(true);
-        connect(&m_photoHoverHintTimer, &QTimer::timeout, this, [this] {
-            if (!m_hoveredPhotoItem) return;
-            QToolTip::showText(m_photoHoverGlobalPos + QPoint(16, -30),
-                               QStringLiteral("按ctrl+单击以定位"), m_table->viewport());
-        });
-        m_photoHoverPreview = new QLabel(this, Qt::ToolTip);
-        m_photoHoverPreview->setAttribute(Qt::WA_ShowWithoutActivating);
-        m_photoHoverPreview->setAttribute(Qt::WA_TransparentForMouseEvents);
-        m_photoHoverPreview->setAlignment(Qt::AlignCenter);
-        m_photoHoverPreview->setContentsMargins(7, 7, 7, 7);
-        m_photoHoverPreview->setStyleSheet(QStringLiteral(
-            "QLabel{background:#202124;border:1px solid #6b7280;border-radius:6px;}"));
-        m_photoHoverPreview->hide();
-        m_photoHoverCache.setMaxCost(64 * 1024); // 以 KiB 计，限制在约 64 MiB。
-        m_photoHoverLoadTimer.setSingleShot(true);
-        connect(&m_photoHoverLoadTimer, &QTimer::timeout,
-                this, &MainWindow::startPhotoHoverLoad);
-        m_photoHoverLoadWatcher = new QFutureWatcher<QImage>(this);
-        connect(m_photoHoverLoadWatcher, &QFutureWatcher<QImage>::finished, this, [this] {
-            const QString finishedKey = m_photoHoverLoadingKey;
-            m_photoHoverLoadingKey.clear();
-            const QImage image = m_photoHoverLoadWatcher->result();
-            if (!image.isNull() && !finishedKey.isEmpty()) {
-                const qsizetype kib = qMax<qsizetype>(1, image.sizeInBytes() / 1024);
-                const int cost = int(qMin<qsizetype>(kib, std::numeric_limits<int>::max()));
-                m_photoHoverCache.insert(finishedKey, new QImage(image), cost);
-                if (finishedKey == m_photoHoverRequestedKey)
-                    displayPhotoHoverImage(finishedKey, image);
-            }
-            // 当前目标可能在旧照片解码期间已经改变，立即接力加载最后悬停项。
-            if (!m_photoHoverRequestedKey.isEmpty()
-                && !m_photoHoverCache.contains(m_photoHoverRequestedKey))
-                m_photoHoverLoadTimer.start(0);
-        });
-        root->addWidget(m_table, 1);
-
-        m_tabs->addTab(w, QStringLiteral("人员管理"));
-
-        // 筛选下拉用 activated(用户选择/回车才触发), 输入过滤过程不误刷新
-        connect(m_deptCombo, QOverload<int>::of(&QComboBox::activated), this, &MainWindow::onRefresh);
-        connect(m_genderCombo, QOverload<int>::of(&QComboBox::activated), this, &MainWindow::onRefresh);
-        connect(m_boardingCombo, QOverload<int>::of(&QComboBox::activated), this, &MainWindow::onRefresh);
-        connect(m_searchEdit, &QLineEdit::returnPressed, this, &MainWindow::onRefresh);
-        connect(m_searchEdit, &QLineEdit::textChanged, this, &MainWindow::onPersonSearchChanged);
-        connect(m_addBtn, &QPushButton::clicked, this, &MainWindow::onAdd);
-        connect(m_editBtn, &QPushButton::clicked, this, &MainWindow::onEdit);
-        connect(m_delBtn, &QPushButton::clicked, this, &MainWindow::onDelete);
-        connect(m_makeBadgeBtn, &QPushButton::clicked, this, &MainWindow::onMakeBadge);
-        // 右键菜单 + 双击编辑(标准交互) + 滑动拖拽勾选
-        connect(m_table, &QTableWidget::customContextMenuRequested, this, &MainWindow::onTableContextMenu);
-        connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int row, int col){
-            if (row >= 0) {
-                if (col == 0) return; // 勾选框双击不进入学生编辑。
-                // 记住双击的列(人员表列号), 编辑窗口打开后自动聚焦对应字段
-                m_editFocusField = (col >= 1 && col <= 7) ? col : -1;
-                m_table->selectRow(row);
-                onEdit();
-            }
-        });
-        m_table->viewport()->installEventFilter(this);
-        m_table->viewport()->setMouseTracking(true);
-    }
+    buildPersonnelPage();
 
     // ======================= TAB2 胸卡制作 =======================
     {
@@ -2086,7 +1623,7 @@ void MainWindow::buildUi()
         m_badgeTable->horizontalHeader()->setSortIndicatorShown(true);
         m_badgeTable->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
         m_badgeTable->sortItems(1, Qt::AscendingOrder);
-        enableHeaderSelectAll(m_badgeTable);
+        enableCheckableHeaderToggle(m_badgeTable);
         leftL->addWidget(m_badgeTable, 1);
 
         // 底部按钮
@@ -2452,7 +1989,7 @@ void MainWindow::buildUi()
         m_taskTable->horizontalHeader()->setSortIndicatorShown(true);
         m_taskTable->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
         m_taskTable->sortItems(1, Qt::AscendingOrder);
-        enableHeaderSelectAll(m_taskTable);
+        enableCheckableHeaderToggle(m_taskTable);
         m_taskTable->viewport()->installEventFilter(this);
         m_taskTable->viewport()->setMouseTracking(true);
         m_taskListsTabs = new QTabWidget;
@@ -2926,7 +2463,7 @@ void MainWindow::buildUi()
         m_regTable->setColumnWidth(10, 145);
         m_regTable->setColumnWidth(11, 160);
         m_regTable->setAlternatingRowColors(true);
-        enableHeaderSelectAll(m_regTable);
+        enableCheckableHeaderToggle(m_regTable);
         m_regTable->viewport()->installEventFilter(this);
         m_regTable->viewport()->setMouseTracking(true);
         recordsRoot->addWidget(m_regTable, 1);
