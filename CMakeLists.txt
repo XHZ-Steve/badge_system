@@ -59,6 +59,8 @@ add_executable(BadgeSystem WIN32
     mainwindow_layout.cpp
     mainwindow_settings.cpp
     mainwindow_personnel_ui.cpp
+    mainwindow_task_ui.cpp
+    mainwindow_registration_ui.cpp
     badgetaglineedit.h
     badgetaglineedit.cpp
     combofilter.h

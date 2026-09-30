@@ -208,6 +208,8 @@ private slots:
 private:
     void buildUi();
     void buildPersonnelPage();
+    void buildPrintTaskPage();
+    void buildRegistrationPage();
     void buildSettingsPage();
     static QString defaultDatabaseDirectory();
     void refreshFilters();
