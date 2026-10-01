@@ -71,6 +71,8 @@ add_executable(BadgeSystem WIN32
     studentimport.cpp
     studenttableutils.h
     studenttableutils.cpp
+    tasktableutils.h
+    tasktableutils.cpp
     badgepreviewwidgets.h
     badgepreviewwidgets.cpp
     badgetaglineedit.h
@@ -221,6 +223,15 @@ if(BUILD_TESTING)
     target_link_libraries(BadgeStudentDialogTests PRIVATE Qt6::Widgets Qt6::Sql)
     add_test(NAME BadgeStudentDialogTests COMMAND BadgeStudentDialogTests)
     set_tests_properties(BadgeStudentDialogTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 15)
+    add_executable(BadgeTaskTableTests
+        tests/task_table_utils_test.cpp
+        tasktableutils.h
+        tasktableutils.cpp
+    )
+    target_include_directories(BadgeTaskTableTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeTaskTableTests PRIVATE Qt6::Widgets Qt6::Sql)
+    add_test(NAME BadgeTaskTableTests COMMAND BadgeTaskTableTests)
+    set_tests_properties(BadgeTaskTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "tasktableutils.h"
 #include "studenttableutils.h"
 #include "studentimport.h"
 #include "studentdialog.h"
@@ -2291,24 +2292,6 @@ bool MainWindow::applyDatabaseDirectory(const QString &directory, QString *error
     return true;
 }
 
-// 应用主题: 0=亮色 1=暗色 2=跟随系统
-static QString accessoriesText(const QStringList &acc)
-{
-    return acc.isEmpty() ? QStringLiteral("-") : acc.join(QStringLiteral("、"));
-}
-
-static void applyTaskRowStatusColor(QTableWidget *table, int row, const QString &status)
-{
-    if (!table || row < 0) return;
-    const QColor color = status == QStringLiteral("已完成")
-        ? QColor(42, 170, 96, 76)      // 已完成：绿色
-        : QColor(235, 143, 38, 76);    // 所有待完成状态：橙色
-    for (int column = 0; column < table->columnCount(); ++column) {
-        if (QTableWidgetItem *item = table->item(row, column))
-            item->setBackground(color);
-    }
-}
-
 QJsonObject MainWindow::paymentConfigMessage() const
 {
     return TaskProto::makePaymentConfig(m_cardPriceCents, m_shellPriceCents,
@@ -2643,35 +2626,8 @@ void MainWindow::refreshPrintTasks()
     for (int i = 0; i < tasks.size(); ++i) {
         const auto &t = tasks[i];
         const Student linked = t.studentId > 0 ? m_db.get(t.studentId) : Student{};
-        const QString liveName = linked.id > 0 ? linked.name : t.name;
-        const QString liveClass = linked.id > 0 ? linked.className : t.className;
-        const QString liveDepartment = linked.id > 0 ? linked.department : t.department;
-        const QString liveBoarding = linked.id > 0 ? linked.boarding : t.boarding;
-        auto *chk = new QTableWidgetItem;
-        chk->setCheckState(checkedTaskKeys.contains(t.taskKey) ? Qt::Checked : Qt::Unchecked);
-        chk->setFlags(chk->flags() | Qt::ItemIsUserCheckable);
-        chk->setData(Qt::UserRole, t.taskKey);
-        m_taskTable->setItem(i, 0, chk);
-        auto *name = new QTableWidgetItem(liveName);
-        name->setData(Qt::UserRole, t.taskKey);
-        m_taskTable->setItem(i, 1, name);
-        m_taskTable->setItem(i, 2, new QTableWidgetItem(liveClass));
-        m_taskTable->setItem(i, 3, new QTableWidgetItem(liveDepartment));
-        m_taskTable->setItem(i, 4, new QTableWidgetItem(liveBoarding));
-        m_taskTable->setItem(i, 5, new QTableWidgetItem(accessoriesText(t.accessories)));
-        m_taskTable->setItem(i, 6, new QTableWidgetItem(t.paid ? QStringLiteral("是") : QStringLiteral("否")));
-        m_taskTable->setItem(i, 7, new QTableWidgetItem(t.remark));
-        m_taskTable->setItem(i, 8, new QTableWidgetItem(t.reason));
-        auto *proof = new QTableWidgetItem(t.proofPath.isEmpty()
-                                               ? QString()
-                                               : QFileInfo(t.proofPath).fileName());
-        proof->setData(Qt::UserRole, t.proofPath);
-        m_taskTable->setItem(i, 9, proof);
-        m_taskTable->setItem(i, 10, new QTableWidgetItem(t.source));
-        auto *st = new QTableWidgetItem(t.status);
-        m_taskTable->setItem(i, 11, st);
-        m_taskTable->setItem(i, 12, new QTableWidgetItem(t.submittedAt));
-        applyTaskRowStatusColor(m_taskTable, i, t.status);
+        TaskTableUtils::fillRow(m_taskTable, i, t, TaskTableUtils::View::Management,
+                                checkedTaskKeys.contains(t.taskKey), linked);
     }
     if (sortingWasEnabled) {
         m_taskTable->setSortingEnabled(true);
@@ -3347,7 +3303,7 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
     refreshPrintTasks();
     logOperation(QStringLiteral("收到登记"),
                  QStringLiteral("%1 %2 %3 %4 ← %5")
-                     .arg(t.name, t.className, t.boarding, accessoriesText(t.accessories), t.source));
+                     .arg(t.name, t.className, t.boarding, TaskTableUtils::accessoriesText(t.accessories), t.source));
     processNextConflict();
 }
 
@@ -3682,35 +3638,7 @@ void MainWindow::refreshRegRecords()
     m_regTable->setRowCount(tasks.size());
     for (int i = 0; i < tasks.size(); ++i) {
         const auto &t = tasks[i];
-        auto *chk = new QTableWidgetItem;
-        chk->setCheckState(Qt::Unchecked);
-        chk->setFlags(chk->flags() | Qt::ItemIsUserCheckable);
-        chk->setData(Qt::UserRole, t.taskKey);
-        m_regTable->setItem(i, 0, chk);
-        auto *name = new QTableWidgetItem(t.name);
-        name->setData(Qt::UserRole, t.taskKey);
-        m_regTable->setItem(i, 1, name);
-        m_regTable->setItem(i, 2, new QTableWidgetItem(t.department));
-        m_regTable->setItem(i, 3, new QTableWidgetItem(t.className));
-        m_regTable->setItem(i, 4, new QTableWidgetItem(t.boarding));
-        m_regTable->setItem(i, 5, new QTableWidgetItem(accessoriesText(t.accessories)));
-        m_regTable->setItem(i, 6, new QTableWidgetItem(t.reason));
-        auto *proof = new QTableWidgetItem(t.proofPath.isEmpty()
-                                               ? QString()
-                                               : QFileInfo(t.proofPath).fileName());
-        proof->setData(Qt::UserRole, t.proofPath);
-        m_regTable->setItem(i, 7, proof);
-        auto *st = new QTableWidgetItem(t.status);
-        QFont statusFont = st->font();
-        statusFont.setBold(true);
-        st->setFont(statusFont);
-        m_regTable->setItem(i, 8, st);
-        auto *paid = new QTableWidgetItem(t.paid ? QStringLiteral("是") : QStringLiteral("否"));
-        paid->setForeground(QColor(t.paid ? QStringLiteral("#32b777") : QStringLiteral("#e99537")));
-        m_regTable->setItem(i, 9, paid);
-        m_regTable->setItem(i, 10, new QTableWidgetItem(t.submittedAt));
-        m_regTable->setItem(i, 11, new QTableWidgetItem(t.remark));
-        applyTaskRowStatusColor(m_regTable, i, t.status);
+        TaskTableUtils::fillRow(m_regTable, i, t, TaskTableUtils::View::Registration);
     }
 }
 
@@ -4249,7 +4177,7 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
                  QStringLiteral("%1 %2 ¥%3 %4")
                      .arg(task.name, task.className)
                      .arg(task.amountCents / 100.0, 0, 'f', 2)
-                     .arg(accessoriesText(task.accessories)));
+                     .arg(TaskTableUtils::accessoriesText(task.accessories)));
     if (task.paid) {
         showTempStatus(online ? QStringLiteral("「%1」已付款并发送至管理端").arg(task.name)
                               : QStringLiteral("已确认付款，登记已保存，连接后自动同步"));
