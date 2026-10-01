@@ -65,6 +65,8 @@ add_executable(BadgeSystem WIN32
     mainwindow_media.cpp
     studentdialog.h
     studentdialog.cpp
+    studentimport.h
+    studentimport.cpp
     badgepreviewwidgets.h
     badgepreviewwidgets.cpp
     badgetaglineedit.h
@@ -172,6 +174,16 @@ if(BUILD_TESTING)
     target_link_libraries(BadgePreviewWidgetsTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgePreviewWidgetsTests COMMAND BadgePreviewWidgetsTests)
     set_tests_properties(BadgePreviewWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_executable(BadgeStudentImportTests
+        tests/student_import_test.cpp
+        studentimport.h
+        studentimport.cpp
+        xlsxreader.h
+        xlsxreader.cpp
+    )
+    target_include_directories(BadgeStudentImportTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeStudentImportTests PRIVATE Qt6::Core Qt6::Sql ZLIB::ZLIB)
+    add_test(NAME BadgeStudentImportTests COMMAND BadgeStudentImportTests)
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")
