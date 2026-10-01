@@ -1,6 +1,7 @@
 #pragma once
 
-#include "dbmanager.h"
+#include "student.h"
+#include "taskproto.h"
 
 class QTableWidget;
 

@@ -1,7 +1,8 @@
 #ifndef ROSTERSTAGING_H
 #define ROSTERSTAGING_H
 
-#include "dbmanager.h"
+#include "student.h"
+#include <QVector>
 
 #include <QSqlDatabase>
 

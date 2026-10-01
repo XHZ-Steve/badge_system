@@ -1,7 +1,7 @@
 #ifndef PHOTOIMPORTER_H
 #define PHOTOIMPORTER_H
 
-#include "dbmanager.h"
+#include "student.h"
 
 #include <QMap>
 #include <QString>

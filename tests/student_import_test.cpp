@@ -1,3 +1,4 @@
+#include "dbmanager.h"
 #include "studentimport.h"
 #include <QCoreApplication>
 #include <QFile>

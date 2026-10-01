@@ -1,7 +1,7 @@
 #ifndef ROSTERIMPORTER_H
 #define ROSTERIMPORTER_H
 
-#include "dbmanager.h"
+#include "student.h"
 #include "xlsxreader.h"
 
 struct RosterImportResult

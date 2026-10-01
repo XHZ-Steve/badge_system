@@ -1,3 +1,4 @@
+#include "dbmanager.h"
 #include "studentdialog.h"
 #include <QApplication>
 #include <QComboBox>

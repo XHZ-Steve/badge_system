@@ -28,6 +28,8 @@ add_executable(BadgeSystem WIN32
     taskproto.cpp
     dbmanager.h
     dbmanager.cpp
+    student.h
+    personhistory.h
     xlsxreader.h
     xlsxreader.cpp
     accesscontrolimport.h
@@ -110,6 +112,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    # Compile data/utility headers without database or network implementation dependencies.
+    add_library(BadgeDomainHeadersCheck OBJECT tests/domain_headers_check.cpp)
+    target_include_directories(BadgeDomainHeadersCheck PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeDomainHeadersCheck PRIVATE Qt6::Core Qt6::Gui)
     add_executable(BadgeSystemCoreTests
         tests/core_tests.cpp
         taskproto.h
@@ -203,7 +209,7 @@ if(BUILD_TESTING)
         studenttableutils.cpp
     )
     target_include_directories(BadgeStudentTableTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(BadgeStudentTableTests PRIVATE Qt6::Widgets Qt6::Sql)
+    target_link_libraries(BadgeStudentTableTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeStudentTableTests COMMAND BadgeStudentTableTests)
     set_tests_properties(BadgeStudentTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentDialogTests
@@ -229,7 +235,7 @@ if(BUILD_TESTING)
         tasktableutils.cpp
     )
     target_include_directories(BadgeTaskTableTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(BadgeTaskTableTests PRIVATE Qt6::Widgets Qt6::Sql)
+    target_link_libraries(BadgeTaskTableTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeTaskTableTests COMMAND BadgeTaskTableTests)
     set_tests_properties(BadgeTaskTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)

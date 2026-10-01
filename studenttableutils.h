@@ -1,6 +1,6 @@
 #pragma once
 
-#include "dbmanager.h"
+#include "student.h"
 #include <QSet>
 
 class QTableWidget;

@@ -5,7 +5,7 @@
 #include <QPainter>
 #include <QString>
 #include <QVector>
-#include "dbmanager.h"
+#include "student.h"
 
 struct BadgeLayout {
     int canvasW = 837;
