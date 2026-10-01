@@ -62,6 +62,9 @@ add_executable(BadgeSystem WIN32
     mainwindow_task_ui.cpp
     mainwindow_registration_ui.cpp
     mainwindow_badge_ui.cpp
+    mainwindow_media.cpp
+    studentdialog.h
+    studentdialog.cpp
     badgepreviewwidgets.h
     badgepreviewwidgets.cpp
     badgetaglineedit.h
