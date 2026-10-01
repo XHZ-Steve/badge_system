@@ -208,6 +208,7 @@ private slots:
 private:
     void buildUi();
     void buildPersonnelPage();
+    void buildBadgePage();
     void buildPrintTaskPage();
     void buildRegistrationPage();
     void buildSettingsPage();
