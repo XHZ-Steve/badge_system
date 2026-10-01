@@ -1,6 +1,7 @@
 #include "student.h"
 #include "personhistory.h"
 #include "studentimport.h"
+#include "studentfilter.h"
 #include "accesscontrolimport.h"
 #include "photoimporter.h"
 #include "rosterimporter.h"

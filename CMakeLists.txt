@@ -63,6 +63,9 @@ add_executable(BadgeSystem WIN32
     mainwindow_personnel_ui.cpp
     mainwindow_personnel.cpp
     mainwindow_personnel_import.cpp
+    mainwindow_filters.cpp
+    studentfilter.h
+    studentfilter.cpp
     mainwindow_task_ui.cpp
     mainwindow_registration_ui.cpp
     mainwindow_badge_ui.cpp
@@ -238,6 +241,14 @@ if(BUILD_TESTING)
     target_link_libraries(BadgeTaskTableTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeTaskTableTests COMMAND BadgeTaskTableTests)
     set_tests_properties(BadgeTaskTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_executable(BadgeStudentFilterTests
+        tests/student_filter_test.cpp
+        studentfilter.h
+        studentfilter.cpp
+    )
+    target_include_directories(BadgeStudentFilterTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeStudentFilterTests PRIVATE Qt6::Core)
+    add_test(NAME BadgeStudentFilterTests COMMAND BadgeStudentFilterTests)
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")
