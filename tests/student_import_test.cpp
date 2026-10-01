@@ -60,6 +60,25 @@ int main(int argc, char **argv)
     file.close();
     if (!require(readRows(path) == rows && readRows(dir.filePath("missing.csv")).isEmpty(),
                  "UTF16 BOM and missing csv")) return 1;
+    // Use the production reader, parser and database against disposable files.
+    DbManager db;
+    if (!require(db.open(dir.filePath("import.db")) && db.initSchema(),
+                 "initialize isolated import database")) return 1;
+    const auto imported = parseRows(readRows(path));
+    if (!require(db.batchInsert(imported.students) == imported.students.size() && db.count() == 1,
+                 "persist parsed import")) return 1;
+    const auto stored = db.getAll();
+    if (!require(stored.size() == 1 && stored.first().name == QStringLiteral("张三")
+                     && db.extrasOf(stored.first().id) == imported.students.first().extras,
+                 "read back imported name and extras")) return 1;
+    const auto searched = db.query(QStringLiteral("逗号"));
+    if (!require(searched.size() == 1 && searched.first().id == stored.first().id,
+                 "find imported student through extra-field search")) return 1;
+    db.close();
+    if (!require(db.open(dir.filePath("import.db")) && db.initSchema() && db.count() == 1
+                     && db.extrasOf(stored.first().id) == imported.students.first().extras,
+                 "import persists after reopening database")) return 1;
+    db.close();
     std::cout << "Student import checks passed\n";
     return 0;
 }

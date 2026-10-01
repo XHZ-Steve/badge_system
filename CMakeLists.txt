@@ -128,6 +128,9 @@ if(BUILD_TESTING)
         BADGE_SYSTEM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgeSystemCoreTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
     add_test(NAME BadgeSystemCoreTests COMMAND BadgeSystemCoreTests)
+    set_tests_properties(BadgeSystemCoreTests PROPERTIES TIMEOUT 30)
+    add_test(NAME BadgeSystemCoreUnitTests COMMAND BadgeSystemCoreTests --unit-only)
+    add_test(NAME BadgeSystemXlsxSamples COMMAND BadgeSystemCoreTests --xlsx-samples)
     add_executable(BadgeProofUploadTests
         tests/proof_upload_server_test.cpp
         proofuploadserver.h
@@ -176,6 +179,10 @@ if(BUILD_TESTING)
     set_tests_properties(BadgePreviewWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentImportTests
         tests/student_import_test.cpp
+        dbmanager.h
+        dbmanager.cpp
+        taskproto.h
+        taskproto.cpp
         studentimport.h
         studentimport.cpp
         xlsxreader.h

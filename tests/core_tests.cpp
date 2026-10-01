@@ -485,12 +485,13 @@ bool testPrintRenderingExcludesPhoto()
                    "person photo must render in layout preview but never in print preview");
 }
 
-bool testRosterImportAndStaging()
+bool testRosterImportAndStaging(bool includeLegacyXls = true)
 {
     const QString root = QDir(QString::fromUtf8(BADGE_SYSTEM_SOURCE_DIR))
                              .filePath(QStringLiteral("resources/花名册"));
     const QStringList files = QDir(root).entryList(
-        {QStringLiteral("*.xlsx"), QStringLiteral("*.xls")}, QDir::Files);
+        includeLegacyXls ? QStringList{QStringLiteral("*.xlsx"), QStringLiteral("*.xls")}
+                         : QStringList{QStringLiteral("*.xlsx")}, QDir::Files);
     int totalStudents = 0;
     int totalSheets = 0;
     QSet<QString> rosterDepartments;
@@ -513,10 +514,12 @@ bool testRosterImportAndStaging()
         totalStudents += parsed.students.size();
         totalSheets += parsed.sheets;
     }
-    if (!require(files.size() == 4 && totalSheets > 35 && totalStudents > 1200,
+    if (!require(files.size() == (includeLegacyXls ? 4 : 3)
+                     && totalSheets > (includeLegacyXls ? 35 : 20)
+                     && totalStudents > (includeLegacyXls ? 1200 : 700),
                  "all supplied roster workbooks and class sheets must be covered")) return false;
-    if (!require(rosterDepartments.contains(QStringLiteral("汽车工程部"))
-                     && rosterDepartments.contains(QStringLiteral("职教高考部"))
+    if (!require((!includeLegacyXls || rosterDepartments.contains(QStringLiteral("汽车工程部")))
+                      && rosterDepartments.contains(QStringLiteral("职教高考部"))
                      && !rosterDepartments.contains(QStringLiteral("汽修工程专业部"))
                      && !rosterDepartments.contains(QStringLiteral("职教高考专业部")),
                  "legacy roster department names must normalize during import")) return false;
@@ -603,12 +606,18 @@ bool testRosterImportAndStaging()
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    const bool unitOnly = app.arguments().contains(QStringLiteral("--unit-only"));
+    const bool xlsxSamples = app.arguments().contains(QStringLiteral("--xlsx-samples"));
+    if (xlsxSamples)
+        return testAccessControlSampleWorkbook() && testRosterImportAndStaging(false) ? 0 : 1;
     const bool ok = testProtocolRoundTrip() && testDatabaseCrud() && testAccessControlImport()
                     && testPersonHistoryBranchesAndRevert()
                     && testPersonHistoryIndependentOperations()
                     && testPersonHistorySubtreeDelete()
-                    && testAccessControlSampleWorkbook() && testRosterImportAndStaging();
-    const bool photosOk = testPhotoImportSamples() && testPrintRenderingExcludesPhoto();
+                    && (unitOnly || (testAccessControlSampleWorkbook()
+                                     && testRosterImportAndStaging()));
+    const bool photosOk = (unitOnly || testPhotoImportSamples())
+                          && testPrintRenderingExcludesPhoto();
     if (ok && photosOk) std::cout << "All core tests passed\n";
     return ok && photosOk ? 0 : 1;
 }
