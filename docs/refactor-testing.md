@@ -10,7 +10,7 @@
 powershell -ExecutionPolicy Bypass -File tools/run-refactor-checks.ps1
 ```
 
-脚本构建程序和测试目标，运行核心单元测试、XLSX 样例、导入集成测试、表头行为、打印预览、筛选控件、胸卡预览控件和两种角色的启动检查。每个测试限时 30 秒，无匹配测试也视为失败。JUnit 报告保存在构建目录的 `refactor-test-results.xml`。
+脚本构建程序和测试目标，运行核心单元测试、XLSX 样例、导入集成测试、人员表格工具、表头行为、打印预览、筛选控件、胸卡预览控件和两种角色的启动检查。每个测试限时 30 秒，无匹配测试也视为失败。JUnit 报告保存在构建目录的 `refactor-test-results.xml`。
 
 可以用 `-TestPattern` 选择本轮相关 CTest 名称；提交前检查报告中确实执行了预期的测试。
 
@@ -22,6 +22,8 @@ powershell -ExecutionPolicy Bypass -File tools/run-refactor-checks.ps1
 - 必须通过主窗口操作的流程：按需扩展显式启用的测试入口，使用隔离数据和断言，以退出码报告失败，避免依赖人工点击。
 
 当前导入测试覆盖 CSV 编码、表头别名、模糊识别、引号换行、额外字段，以及读取到数据库持久化和搜索的集成流程。尚未覆盖人员导入弹窗选择、花名册匹配对话框和登记付款对话框的完整操作流程。
+
+人员表格工具测试使用真实 `QTableWidget`，检查两种表格的字段显示与编辑、勾选和排序后的人员定位、选中行去重、单单元格与稀疏多单元格复制、HTML 转义及实际剪贴板的 TSV/HTML 内容。
 
 ## 覆盖边界
 

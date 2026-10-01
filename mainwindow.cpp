@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "studenttableutils.h"
 #include "studentimport.h"
 #include "studentdialog.h"
 #include "badgepreviewwidgets.h"
@@ -1156,64 +1157,6 @@ void MainWindow::onRedoPersonnel()
     showTempStatus(QStringLiteral("时间线已变化，该操作无法重做"));
 }
 
-static void fillRow(QTableWidget *t, int row, const Student &s, bool withCheckbox = false)
-{
-    QStringList cols;
-    if (withCheckbox)
-        cols = {QString(), s.name, s.className, s.department, s.gender, s.boarding};
-    else
-        cols = {s.cohort, s.department, s.className, s.name, s.gender, s.boarding, s.photoPath};
-    int startCol = withCheckbox ? 0 : 0;
-    if (withCheckbox) {
-        auto *it = new QTableWidgetItem;
-        it->setCheckState(Qt::Unchecked);
-        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-        t->setItem(row, startCol, it);
-        for (int c = 1; c < cols.size(); ++c) {
-            auto *it2 = new QTableWidgetItem(cols[c]);
-            t->setItem(row, startCol + c, it2);
-        }
-    } else {
-        for (int c = 0; c < cols.size(); ++c) {
-            auto *it = new QTableWidgetItem(cols[c]);
-            t->setItem(row, c, it);
-        }
-    }
-    if (withCheckbox)
-        t->item(row, 0)->setData(Qt::UserRole, s.id);
-    else
-        t->item(row, 0)->setData(Qt::UserRole, s.id);
-}
-
-static QSet<int> checkedStudentIds(const QTableWidget *table)
-{
-    QSet<int> ids;
-    if (!table) return ids;
-    for (int row = 0; row < table->rowCount(); ++row) {
-        const auto *item = table->item(row, 0);
-        if (item && item->checkState() == Qt::Checked)
-            ids.insert(item->data(Qt::UserRole).toInt());
-    }
-    return ids;
-}
-
-static int currentStudentId(const QTableWidget *table)
-{
-    if (!table || table->currentRow() < 0) return 0;
-    const auto *item = table->item(table->currentRow(), 0);
-    return item ? item->data(Qt::UserRole).toInt() : 0;
-}
-
-static int rowForStudentId(const QTableWidget *table, int id)
-{
-    if (!table || id <= 0) return -1;
-    for (int row = 0; row < table->rowCount(); ++row) {
-        const auto *item = table->item(row, 0);
-        if (item && item->data(Qt::UserRole).toInt() == id) return row;
-    }
-    return -1;
-}
-
 // 人员管理页刷新: 查询在后台线程执行(独立连接), 避免大数据量下同步查询卡死界面
 void MainWindow::onRefresh()
 {
@@ -1255,8 +1198,8 @@ void MainWindow::onRefresh()
 void MainWindow::fillPersonnelTable(const QVector<Student> &list)
 {
     hidePhotoHoverPreview(); // 重建表格会销毁旧单元格，先清理悬停引用与延迟提示。
-    const QSet<int> checkedIds = checkedStudentIds(m_table);
-    const int activeId = currentStudentId(m_table);
+    const QSet<int> checkedIds = StudentTableUtils::checkedStudentIds(m_table);
+    const int activeId = StudentTableUtils::currentStudentId(m_table);
     const bool sortingWasEnabled = m_table->isSortingEnabled();
     const int sortSection = m_table->horizontalHeader()->sortIndicatorSection();
     const Qt::SortOrder sortOrder = m_table->horizontalHeader()->sortIndicatorOrder();
@@ -1269,14 +1212,7 @@ void MainWindow::fillPersonnelTable(const QVector<Student> &list)
     m_table->setRowCount(shown);
     for (int i = 0; i < shown; ++i) {
         const Student &s = list[i];
-        auto *chk = new QTableWidgetItem;
-        chk->setCheckState(checkedIds.contains(s.id) ? Qt::Checked : Qt::Unchecked);
-        chk->setFlags(chk->flags() | Qt::ItemIsUserCheckable);
-        chk->setData(Qt::UserRole, s.id);
-        m_table->setItem(i, 0, chk);
-        QStringList cols = {s.cohort, s.department, s.className, s.name, s.gender, s.boarding, s.photoPath};
-        for (int c = 0; c < cols.size(); ++c)
-            m_table->setItem(i, c + 1, new QTableWidgetItem(cols[c]));
+        StudentTableUtils::fillStudentRow(m_table, i, s, false, checkedIds.contains(s.id));
     }
     m_table->blockSignals(false);
     // 恢复用户当前排序；首次进入时默认按届数升序。
@@ -1285,7 +1221,7 @@ void MainWindow::fillPersonnelTable(const QVector<Student> &list)
         m_table->sortItems(sortSection >= 0 ? sortSection : 1, sortOrder);
     }
 
-    const int activeRow = rowForStudentId(m_table, activeId);
+    const int activeRow = StudentTableUtils::rowForStudentId(m_table, activeId);
     if (activeRow >= 0) {
         m_table->setCurrentCell(activeRow, qMax(1, m_table->currentColumn()));
         m_table->scrollToItem(m_table->item(activeRow, 0));
@@ -1656,7 +1592,7 @@ void MainWindow::onEdit()
 
 void MainWindow::onDelete()
 {
-    const QSet<int> checkedIds = checkedStudentIds(m_table);
+    const QSet<int> checkedIds = StudentTableUtils::checkedStudentIds(m_table);
     if (checkedIds.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("删除勾选人员"),
                                  QStringLiteral("请先勾选需要删除的人员。\n仅选中单元格不会触发删除。"));
@@ -2095,8 +2031,8 @@ void MainWindow::refreshBadgeList()
 // 后台搜索结果落地到胸卡列表
 void MainWindow::applyBadgeList(const QVector<Student> &list)
 {
-    const QSet<int> checkedIds = checkedStudentIds(m_badgeTable);
-    const int activeId = currentStudentId(m_badgeTable);
+    const QSet<int> checkedIds = StudentTableUtils::checkedStudentIds(m_badgeTable);
+    const int activeId = StudentTableUtils::currentStudentId(m_badgeTable);
     const bool sortingWasEnabled = m_badgeTable->isSortingEnabled();
     const int sortSection = m_badgeTable->horizontalHeader()->sortIndicatorSection();
     const Qt::SortOrder sortOrder = m_badgeTable->horizontalHeader()->sortIndicatorOrder();
@@ -2120,7 +2056,7 @@ void MainWindow::applyBadgeList(const QVector<Student> &list)
     m_badgeTable->setSortingEnabled(false);
     m_badgeTable->setRowCount(shown);
     for (int i = 0; i < shown; ++i) {
-        fillRow(m_badgeTable, i, list[i], true);
+        StudentTableUtils::fillStudentRow(m_badgeTable, i, list[i], true);
         if (checkedIds.contains(list[i].id))
             m_badgeTable->item(i, 0)->setCheckState(Qt::Checked);
     }
@@ -2151,7 +2087,7 @@ void MainWindow::applyBadgeList(const QVector<Student> &list)
     m_badgeTable->blockSignals(false);
     // 刷新后仍定位原学生；原学生不在当前筛选结果时才回退到第一行。
     const int focusId = m_pendingBadgeFocusId > 0 ? m_pendingBadgeFocusId : activeId;
-    const int activeRow = rowForStudentId(m_badgeTable, focusId);
+    const int activeRow = StudentTableUtils::rowForStudentId(m_badgeTable, focusId);
     m_pendingBadgeFocusId = 0;
     if (activeRow >= 0)
     {
@@ -2269,14 +2205,14 @@ QVector<Student> MainWindow::selectedBadgeStudents() const
 void MainWindow::updateBadgeEditButton()
 {
     if (!m_batchEditBtn || !m_badgeTable) return;
-    const int checkedCount = checkedStudentIds(m_badgeTable).size();
+    const int checkedCount = StudentTableUtils::checkedStudentIds(m_badgeTable).size();
     const bool batch = checkedCount > 1;
     m_batchEditBtn->setText(batch ? QStringLiteral("批量修改")
                                    : QStringLiteral("编辑学生"));
     m_batchEditBtn->setToolTip(batch
         ? QStringLiteral("批量修改已勾选学生的班级、专业部或住宿类型")
         : QStringLiteral("编辑唯一勾选的学生；未勾选时编辑当前行"));
-    m_batchEditBtn->setEnabled(checkedCount > 0 || currentStudentId(m_badgeTable) > 0);
+    m_batchEditBtn->setEnabled(checkedCount > 0 || StudentTableUtils::currentStudentId(m_badgeTable) > 0);
 }
 
 void MainWindow::loadBadgePreview(const Student &s)
@@ -2332,7 +2268,7 @@ void MainWindow::onBatchEdit()
 {
     auto list = selectedBadgeStudents();
     if (list.size() <= 1) {
-        const int id = list.size() == 1 ? list.first().id : currentStudentId(m_badgeTable);
+        const int id = list.size() == 1 ? list.first().id : StudentTableUtils::currentStudentId(m_badgeTable);
         if (id <= 0) {
             QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择要编辑的学生"));
             return;
@@ -2844,40 +2780,14 @@ void MainWindow::locateInPersonnel(int id)
 void MainWindow::copyRowsToClipboard(bool fromBadge)
 {
     QTableWidget *t = fromBadge ? m_badgeTable : m_table;
-    QList<int> rows;
-    if (fromBadge) {
-        for (int r = 0; r < t->rowCount(); ++r) {
-            auto *it = t->item(r, 0);
-            if (it && it->checkState() == Qt::Checked) rows.append(r);
-        }
-    } else {
-        for (const auto &rg : t->selectedRanges())
-            for (int r = rg.topRow(); r <= rg.bottomRow(); ++r) rows.append(r);
-        if (rows.isEmpty() && t->currentRow() >= 0) rows.append(t->currentRow());
-    }
-    // 去重 (QSet 保持唯一性, 顺序按首次出现)
-    QList<int> uniq;
-    QSet<int> seen;
-    for (int r : rows) {
-        if (!seen.contains(r)) { seen.insert(r); uniq.append(r); }
-    }
-    rows = uniq;
-    if (rows.isEmpty()) {
+    const auto data = StudentTableUtils::rowsData(t, fromBadge);
+    if (data.count == 0) {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("没有可复制的行"));
         return;
     }
-    QStringList lines;
-    for (int r : rows) {
-        QStringList cells;
-        for (int c = 1; c < t->columnCount(); ++c) { // 跳过第0列勾选/标记
-            auto *it = t->item(r, c);
-            if (it) cells << it->text();
-        }
-        lines << cells.join(QStringLiteral("\t"));
-    }
-    QApplication::clipboard()->setText(lines.join(QStringLiteral("\n")));
-    showTempStatus(QStringLiteral("已复制 %1 行学生信息到剪贴板").arg(rows.size()));
-    logOperation(QStringLiteral("复制信息"), QStringLiteral("%1 行").arg(rows.size()));
+    QApplication::clipboard()->setText(data.text);
+    showTempStatus(QStringLiteral("已复制 %1 行学生信息到剪贴板").arg(data.count));
+    logOperation(QStringLiteral("复制信息"), QStringLiteral("%1 行").arg(data.count));
 }
 
 // 打开当前行学生的照片所在文件夹
@@ -2910,34 +2820,6 @@ void MainWindow::updateSearchHint()
     m_badgeSearchEdit->setToolTip(tip);
 }
 
-// 按列索引修改 Student 的对应字段 (badgeTable=true 时按胸卡列表列序)
-static void setStudentFieldByCol(Student &s, int col, const QString &v, bool badgeTable)
-{
-    if (badgeTable) {
-        // 胸卡表: 0选 1姓名 2班级 3专业部 4性别 5走读/住宿
-        switch (col) {
-        case 1: s.name = v; break;
-        case 2: s.className = v; break;
-        case 3: s.department = v; break;
-        case 4: s.gender = v; break;
-        case 5: s.boarding = v; break;
-        default: break;
-        }
-    } else {
-        // 人员表: 0勾选 1届数 2专业部 3班级 4姓名 5性别 6走读/住宿 7照片路径
-        switch (col) {
-        case 1: s.cohort = v; break;
-        case 2: s.department = v; break;
-        case 3: s.className = v; break;
-        case 4: s.name = v; break;
-        case 5: s.gender = v; break;
-        case 6: s.boarding = v; break;
-        case 7: s.photoPath = v; break;
-        default: break;
-        }
-    }
-}
-
 // 按 id 打开学生编辑对话框 (胸卡列表右键"编辑该学生"用)
 void MainWindow::editStudentById(int id, int focusField)
 {
@@ -2961,58 +2843,19 @@ void MainWindow::editStudentById(int id, int focusField)
 // 粘贴到 Excel/WPS 自动还原表格)
 void MainWindow::copySelectedCells(QTableWidget *t)
 {
-    QList<QTableWidgetItem*> cells;
-    for (auto *it : t->selectedItems())
-        if (it->column() != 0 && !it->text().isEmpty()) cells.append(it);
-    if (cells.isEmpty()) {
+    const auto data = StudentTableUtils::selectedCellsData(t);
+    if (data.count == 0) {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选中要复制的单元格"));
         return;
     }
-    if (cells.size() == 1) {
-        QApplication::clipboard()->setText(cells.first()->text());
-        showTempStatus(QStringLiteral("已复制: %1").arg(cells.first()->text()));
+    if (data.count == 1) {
+        QApplication::clipboard()->setText(data.text);
+        showTempStatus(QStringLiteral("已复制: %1").arg(data.text));
     } else {
-        // 按 行->列 组织网格
-        QMap<int, QMap<int, QString>> grid;
-        QList<int> rows;
-        QList<int> colList;
-        for (auto *it : cells) {
-            grid[it->row()][it->column()] = it->text();
-            if (!rows.contains(it->row())) rows.append(it->row());
-            if (!colList.contains(it->column())) colList.append(it->column());
-        }
-        std::sort(rows.begin(), rows.end());
-        std::sort(colList.begin(), colList.end());
-
-        // 纯文本 TSV (粘贴到 Excel 可自动分列)
-        QStringList tsvLines;
-        for (int r : rows) {
-            QStringList vals;
-            for (int c : colList) vals << grid.value(r).value(c);
-            tsvLines << vals.join(QStringLiteral("\t"));
-        }
-        // HTML 表格 (粘贴到 Excel/WPS 保留表格结构)
-        QString html = QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"2\"><tr>");
-        for (int c : colList) {
-            QString h = t->horizontalHeaderItem(c) ? t->horizontalHeaderItem(c)->text() : QString();
-            html += QStringLiteral("<th>%1</th>").arg(h.toHtmlEscaped());
-        }
-        html += QStringLiteral("</tr>");
-        for (int r : rows) {
-            html += QStringLiteral("<tr>");
-            for (int c : colList)
-                html += QStringLiteral("<td>%1</td>").arg(grid.value(r).value(c).toHtmlEscaped());
-            html += QStringLiteral("</tr>");
-        }
-        html += QStringLiteral("</table>");
-
-        auto *mime = new QMimeData;
-        mime->setText(tsvLines.join(QStringLiteral("\n")));
-        mime->setHtml(html);
-        QApplication::clipboard()->setMimeData(mime);
-        showTempStatus(QStringLiteral("已以表格格式复制 %1 个单元格值").arg(cells.size()));
+        QApplication::clipboard()->setMimeData(StudentTableUtils::createMimeData(data));
+        showTempStatus(QStringLiteral("已以表格格式复制 %1 个单元格值").arg(data.count));
     }
-    logOperation(QStringLiteral("复制单元格"), QStringLiteral("%1 个值").arg(cells.size()));
+    logOperation(QStringLiteral("复制单元格"), QStringLiteral("%1 个值").arg(data.count));
 }
 
 // 批量修改选中的单元格值: 要求同一列(如同一批"姓名"或"走读/住宿"), 统一改为输入的新值
@@ -3059,7 +2902,7 @@ void MainWindow::batchEditCells(QTableWidget *t, bool fromBadge)
         if (id <= 0 || done.contains(id)) continue;
         done.insert(id);
         Student s = m_db.get(id);
-        setStudentFieldByCol(s, col, newVal, fromBadge);
+        StudentTableUtils::setStudentFieldByCol(s, col, newVal, fromBadge);
         if (m_db.updateOne(s)) cnt++;
     }
     onRefresh();
