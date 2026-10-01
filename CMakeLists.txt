@@ -59,6 +59,8 @@ add_executable(BadgeSystem WIN32
     mainwindow_layout.cpp
     mainwindow_settings.cpp
     mainwindow_personnel_ui.cpp
+    mainwindow_personnel.cpp
+    mainwindow_personnel_import.cpp
     mainwindow_task_ui.cpp
     mainwindow_registration_ui.cpp
     mainwindow_badge_ui.cpp
@@ -202,6 +204,23 @@ if(BUILD_TESTING)
     target_link_libraries(BadgeStudentTableTests PRIVATE Qt6::Widgets Qt6::Sql)
     add_test(NAME BadgeStudentTableTests COMMAND BadgeStudentTableTests)
     set_tests_properties(BadgeStudentTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    add_executable(BadgeStudentDialogTests
+        tests/student_dialog_test.cpp
+        studentdialog.h
+        studentdialog.cpp
+        combofilter.h
+        combofilter.cpp
+        badgetaglineedit.h
+        badgetaglineedit.cpp
+        dbmanager.h
+        dbmanager.cpp
+        taskproto.h
+        taskproto.cpp
+    )
+    target_include_directories(BadgeStudentDialogTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeStudentDialogTests PRIVATE Qt6::Widgets Qt6::Sql)
+    add_test(NAME BadgeStudentDialogTests COMMAND BadgeStudentDialogTests)
+    set_tests_properties(BadgeStudentDialogTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 15)
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")
