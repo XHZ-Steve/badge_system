@@ -1,5 +1,5 @@
 param(
-    [string]$BuildDirectory = "build-codex-verify",
+    [string]$BuildDirectory = "build-codex",
     [string]$TestPattern = "^(BadgeSystemCoreUnitTests|BadgeSystemXlsxSamples|BadgeStudentImportTests|BadgeStudentTableTests|BadgeStudentDialogTests|BadgeTaskTableTests|BadgeStudentFilterTests|BadgeTableHeaderTests|BadgePrintPreviewTests|BadgeFilterWidgetsTests|BadgePreviewWidgetsTests|BadgeSystemRoleStartupManagement|BadgeSystemRoleStartupRegistration)$"
 )
 

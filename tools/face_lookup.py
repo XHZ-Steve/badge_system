@@ -77,20 +77,37 @@ def photos(database):
         )]
 
 
-def update_index(database, encoder, *, read_only=False):
+def update_index(database, encoder, *, read_only=False, progress=None):
     index = database.with_name(".face-index.json")
     previous = {}
+    compatible = False
     try:
         saved = json.loads(index.read_text(encoding="utf-8"))
         if saved["version"] == encoder.version and isinstance(saved["photos"], dict):
             previous = saved["photos"]
+            compatible = True
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
     entries = {}
     candidates = []
     skipped = 0
-    for student in photos(database):
+    reused = 0
+    processed = 0
+    roster = photos(database)
+    total = len(roster)
+    next_report = 0.0
+
+    def report(done):
+        nonlocal next_report
+        now = time.monotonic()
+        if progress and (done == 0 or done == total or now >= next_report):
+            progress({"progress": done, "total": total, "reused": reused,
+                      "processed": processed, "skipped": skipped})
+            next_report = now + 0.1
+
+    report(0)
+    for done, student in enumerate(roster, 1):
         path = Path(student.pop("photo_path"))
         if not path.is_absolute():
             path = database.parent / path
@@ -105,12 +122,14 @@ def update_index(database, encoder, *, read_only=False):
                 if (isinstance(record, dict) and record.get("stamp") == stamp and "vector" in record
                         and (record["vector"] is None or valid_vector(record["vector"]))):
                     entries[key] = record
+                    reused += 1
                 elif not read_only:
                     try:
                         vector = encoder.encode(path.read_bytes())
                     except (FaceError, cv2.error):
                         vector = None
                     entries[key] = {"stamp": stamp, "vector": vector}
+                    processed += 1
             vector = entries.get(key, {}).get("vector")
             if vector is None:
                 skipped += 1
@@ -118,8 +137,9 @@ def update_index(database, encoder, *, read_only=False):
                 candidates.append((student, vector))
         except (OSError, FaceError):
             skipped += 1
+        report(done)
 
-    if not read_only and (entries != previous or not index.exists()):
+    if not read_only and (entries != previous or not compatible):
         temporary = None
         try:
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=index.parent, delete=False) as f:
@@ -200,7 +220,7 @@ def main():
     encoder = Encoder(models)
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     if mode == "index":
-        candidates, skipped = update_index(database, encoder)
+        candidates, skipped = update_index(database, encoder, progress=emit)
         return {"indexed": len(candidates), "skipped": skipped}
     if mode == "live":
         return live(database, encoder)

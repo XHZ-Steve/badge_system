@@ -43,13 +43,22 @@ with tempfile.TemporaryDirectory() as directory:
     # The live worker does not build missing indexes on the camera path.
     assert "索引" in live(query)[0]["error"]
     assert not (root / ".face-index.json").exists()
-    indexed = subprocess.run([sys.executable, str(worker), str(database), str(models), "index"],
+    def index():
+        run = subprocess.run([sys.executable, str(worker), str(database), str(models), "index"],
                              capture_output=True, check=True, timeout=30)
-    assert json.loads(indexed.stdout) == {"indexed": 1, "skipped": 1}
+        start, *updates, summary = [json.loads(line) for line in run.stdout.splitlines()]
+        assert start["progress"] == 0 and start["total"] == 2
+        assert updates[-1]["progress"] == 2 and updates[-1]["skipped"] == 1
+        assert summary == {"indexed": 1, "skipped": 1}, summary
+        return updates[-1]
+
+    assert index()["processed"] == 1
     first = lookup()
     assert first["student"]["id"] == 1 and first["indexed"] == 1 and first["skipped"] == 1, first
     cache = root / ".face-index.json"
     timestamp = cache.stat().st_mtime_ns
+    restarted = index()
+    assert restarted["processed"] == 0 and restarted["reused"] == 1
     assert lookup() == first and cache.stat().st_mtime_ns == timestamp
     blank = cv2.imencode(".jpg", np.zeros((480, 640, 3), np.uint8))[1].tobytes()
     first_frame, empty_frame, next_frame = live(query, blank, query)

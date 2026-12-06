@@ -10,6 +10,7 @@
 #include <QMessageBox>
 #include <QNetworkInterface>
 #include <QProcess>
+#include <QProgressBar>
 #include <QCamera>
 #include <QComboBox>
 #include <QDialog>
@@ -22,9 +23,11 @@
 #include <QPainter>
 #include <QVBoxLayout>
 #include <QVideoSink>
+#include <memory>
 #include <utility>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QStatusBar>
 
 namespace {
 struct FaceRuntime {
@@ -99,11 +102,45 @@ void MainWindow::scheduleFaceIndex()
     m_faceIndexPending = false;
     auto *process = new QProcess(this);
     m_faceIndexProcess = process;
-    auto finished = [this, process] {
+    auto *bar = new QProgressBar(statusBar());
+    bar->setAccessibleName(QStringLiteral("人脸索引进度"));
+    bar->setRange(0, 0);
+    bar->setMinimumWidth(160);
+    statusBar()->addPermanentWidget(bar);
+    bar->hide();
+    // Avoid flashing a progress indicator when all entries are already cached.
+    QTimer::singleShot(200, process, [bar, process] {
+        if (process->state() != QProcess::NotRunning) bar->show();
+    });
+    const auto completed = std::make_shared<bool>(false);
+    connect(process, &QProcess::readyReadStandardOutput, bar, [process, bar, completed] {
+        while (process->canReadLine()) {
+            const auto reply = QJsonDocument::fromJson(process->readLine()).object();
+            if (reply.contains(QStringLiteral("indexed"))) *completed = true;
+            if (!reply.contains(QStringLiteral("progress"))) continue;
+            const int total = reply.value(QStringLiteral("total")).toInt();
+            const int done = reply.value(QStringLiteral("progress")).toInt();
+            bar->setRange(0, qMax(1, total));
+            bar->setValue(done);
+            bar->setFormat(QStringLiteral("人脸索引 %1/%2").arg(done).arg(total));
+            bar->setToolTip(QStringLiteral("复用 %1 · 重新处理 %2 · 跳过 %3")
+                                .arg(reply.value(QStringLiteral("reused")).toInt())
+                                .arg(reply.value(QStringLiteral("processed")).toInt())
+                                .arg(reply.value(QStringLiteral("skipped")).toInt()));
+        }
+    });
+    connect(process, &QProcess::readyReadStandardError, bar, [process] {
+        process->readAllStandardError();
+    });
+    auto finished = [this, process, bar, completed] {
         if (m_faceIndexProcess != process) return;
         m_faceIndexProcess = nullptr;
+        bar->hide();
+        bar->deleteLater();
         process->deleteLater();
         if (m_faceIndexPending) scheduleFaceIndex();
+        else if (!*completed && m_role == 0)
+            showTempStatus(QStringLiteral("人脸索引更新失败，请检查识别组件和数据库目录权限。"));
     };
     connect(process, &QProcess::finished, this, finished);
     connect(process, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) {
