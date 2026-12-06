@@ -128,8 +128,9 @@ async function matchCamera(guided) {
   const count = guided ? 5 : 3;
   for (let index = 0; index < count; index++) {
     if (guided) {
-      $('face-status').textContent = ['请慢慢向左转头', '请慢慢向右转头', '请回到正面，眨眨眼'][Math.min(2, Math.floor(index / 2))];
-      await pause(550);
+      if (index === 0) $('face-status').textContent = '请离镜头近一点，保持正脸在圆框内';
+      if (index === 2) $('face-status').textContent = '请离镜头远一点，保持正脸在圆框内';
+      await pause(index === 0 || index === 2 ? 1100 : 240);
     } else if (index > 0) await pause(160);
     let image = await snapshot($('face-video'), true);
     if (image && image.size > limit) image = await snapshot($('face-video'), true, .62);
