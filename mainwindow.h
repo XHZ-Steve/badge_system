@@ -19,6 +19,7 @@ class QTableWidget;
 class QTableWidgetItem;
 class QComboBox;
 class QLineEdit;
+class QProcess;
 class QPushButton;
 class QLabel;
 class QSpinBox;
@@ -209,6 +210,9 @@ private slots:
 
 private:
     void buildUi();
+    void scheduleFaceIndex();
+    QProcess *m_faceIndexProcess = nullptr;
+    bool m_faceIndexPending = false;
     void buildPersonnelPage();
     void buildBadgePage();
     void buildPrintTaskPage();

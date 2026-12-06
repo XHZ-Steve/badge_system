@@ -1995,6 +1995,7 @@ bool MainWindow::applyDatabaseDirectory(const QString &directory, QString *error
 
     m_databaseDir = normalized;
     m_dbPath = targetPath;
+    scheduleFaceIndex();
     if (m_databaseDirEdit)
         m_databaseDirEdit->setText(QDir::toNativeSeparators(normalized));
 
@@ -2092,6 +2093,7 @@ void MainWindow::applyRole(int role)
         logOperation(QStringLiteral("切换数据库"), dbPath);
     }
 
+    QTimer::singleShot(250, this, &MainWindow::scheduleFaceIndex);
     // Tab 可见性: 管理端=人员管理/胸卡制作/打印任务/日志/设置;
     // 登记端=自助登记/本地登记记录/日志/设置。
     m_tabs->setTabVisible(0, m_role == 0);

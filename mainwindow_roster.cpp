@@ -543,6 +543,7 @@ void MainWindow::onImportPhotos()
                               QStringLiteral("写入数据库失败：%1").arg(m_db.lastError()));
         return;
     }
+    scheduleFaceIndex();
     if (stagingReady && !stagedUpdates.isEmpty()
         && !staging.updateStudents(stagedUpdates, rootDirectories.join(QStringLiteral("；")))) {
         QMessageBox::critical(this, QStringLiteral("导入图片失败"),

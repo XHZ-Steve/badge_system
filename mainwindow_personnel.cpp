@@ -175,6 +175,7 @@ void MainWindow::onAdd()
     Student s = studentDialog(this, m_db);
     if (s.id == -1 || s.name.isEmpty()) return;
     if (m_db.insertOne(s)) {
+        if (!s.photoPath.isEmpty()) scheduleFaceIndex();
         onRefresh();
         refreshFilters();
         logOperation(QStringLiteral("添加学生"), QStringLiteral("%1 %2 %3").arg(s.department, s.className, s.name));
@@ -419,6 +420,7 @@ void MainWindow::editStudentById(int id, int focusField)
     if (s.id == -1 || s.name.isEmpty()) return;
     s.id = id;
     if (m_db.updateOne(s)) {
+        if (s.photoPath != src.photoPath) scheduleFaceIndex();
         prepareFiltersForEditedStudent(s);
         m_pendingBadgeFocusId = id;
         onRefresh();

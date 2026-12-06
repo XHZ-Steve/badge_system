@@ -1,5 +1,6 @@
 """Integration check using OpenCV's sample portrait, supplied on the command line."""
 
+import base64
 import json
 from contextlib import closing
 from pathlib import Path
@@ -8,6 +9,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+
+import cv2
+import numpy as np
 
 
 models, portrait = (Path(arg).resolve() for arg in sys.argv[1:3])
@@ -28,19 +32,43 @@ with tempfile.TemporaryDirectory() as directory:
                              input=image, capture_output=True, check=True, timeout=30)
         return json.loads(run.stdout)
 
+    def live(*frames):
+        data = b"".join(base64.b64encode(frame) + b"\n" for frame in frames)
+        run = subprocess.run([sys.executable, str(worker), str(database), str(models), "live"],
+                             input=data, capture_output=True, check=True, timeout=30)
+        ready, *replies = [json.loads(line) for line in run.stdout.splitlines()]
+        assert ready == {"ready": True} and len(replies) == len(frames)
+        return replies
+
+    # The live worker does not build missing indexes on the camera path.
+    assert "索引" in live(query)[0]["error"]
+    assert not (root / ".face-index.json").exists()
+    indexed = subprocess.run([sys.executable, str(worker), str(database), str(models), "index"],
+                             capture_output=True, check=True, timeout=30)
+    assert json.loads(indexed.stdout) == {"indexed": 1, "skipped": 1}
     first = lookup()
     assert first["student"]["id"] == 1 and first["indexed"] == 1 and first["skipped"] == 1, first
     cache = root / ".face-index.json"
     timestamp = cache.stat().st_mtime_ns
     assert lookup() == first and cache.stat().st_mtime_ns == timestamp
+    blank = cv2.imencode(".jpg", np.zeros((480, 640, 3), np.uint8))[1].tobytes()
+    first_frame, empty_frame, next_frame = live(query, blank, query)
+    for match in (first_frame, next_frame):
+        assert match["student"]["id"] == 1 and len(match["boxes"]) == 1, match
+        x, y, width, height = match["boxes"][0]
+        assert 0 <= x < 1 and 0 <= y < 1 and 0 < width < 1 and 0 < height < 1
+    assert empty_frame == {"boxes": []}
+    assert cache.stat().st_mtime_ns == timestamp
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO students VALUES (3, 'Duplicate', 'A', 'B', '', '', 'portrait.jpg')")
     assert "相似" in lookup()["error"]
+    assert "相似" in live(query)[0]["error"]
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("DELETE FROM students WHERE id = 3")
         db.execute("UPDATE students SET name = 'Updated' WHERE id = 1")
     assert lookup()["student"]["name"] == "Updated"
     (root / "portrait.jpg").write_bytes(b"corrupt image")
+    assert "索引" in live(query)[0]["error"]
     assert "未找到可用" in lookup()["error"]
     assert "无法读取照片" in lookup(b"corrupt query")["error"]
 

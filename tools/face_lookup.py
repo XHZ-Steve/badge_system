@@ -1,5 +1,6 @@
 """Local photo index and lookup. Qt sends the camera image over stdin."""
 
+import base64
 import hashlib
 from contextlib import closing
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
 
 import cv2
 import numpy as np
@@ -38,7 +40,7 @@ class Encoder:
             "onnx", np.frombuffer(recognizer_data, np.uint8), empty
         )
 
-    def encode(self, data):
+    def detect(self, data):
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise FaceError("无法读取照片")
@@ -48,11 +50,18 @@ class Encoder:
             image = cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))))
         self.detector.setInputSize((image.shape[1], image.shape[0]))
         _, faces = self.detector.detect(image)
+        return image, faces
+
+    def encode(self, data):
+        image, faces = self.detect(data)
         if faces is None or len(faces) != 1:
             raise FaceError("请使用仅有一张清晰人脸的照片")
-        if min(faces[0][2:4]) < 40:
+        return self.feature(image, faces[0])
+
+    def feature(self, image, face):
+        if min(face[2:4]) < 40:
             raise FaceError("人脸太小，请靠近摄像头")
-        aligned = self.recognizer.alignCrop(image, faces[0])
+        aligned = self.recognizer.alignCrop(image, face)
         vector = self.recognizer.feature(aligned).ravel()
         norm = np.linalg.norm(vector)
         if not np.isfinite(norm) or norm == 0:
@@ -68,7 +77,7 @@ def photos(database):
         )]
 
 
-def update_index(database, encoder):
+def update_index(database, encoder, *, read_only=False):
     index = database.with_name(".face-index.json")
     previous = {}
     try:
@@ -86,20 +95,23 @@ def update_index(database, encoder):
         if not path.is_absolute():
             path = database.parent / path
         try:
-            if path.stat().st_size > 20 * 1024 * 1024:
+            stat = path.stat()
+            if stat.st_size > 20 * 1024 * 1024:
                 raise FaceError("照片过大")
-            data = path.read_bytes()
-            key = hashlib.sha256(data).hexdigest()
+            key = str(path)
+            stamp = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
             if key not in entries:
-                if key in previous:
-                    entries[key] = previous[key]
-                cached = entries.get(key)
-                if key not in entries or (cached is not None and not valid_vector(cached)):
+                record = previous.get(key)
+                if (isinstance(record, dict) and record.get("stamp") == stamp and "vector" in record
+                        and (record["vector"] is None or valid_vector(record["vector"]))):
+                    entries[key] = record
+                elif not read_only:
                     try:
-                        entries[key] = encoder.encode(data)
+                        vector = encoder.encode(path.read_bytes())
                     except (FaceError, cv2.error):
-                        entries[key] = None
-            vector = entries[key]
+                        vector = None
+                    entries[key] = {"stamp": stamp, "vector": vector}
+            vector = entries.get(key, {}).get("vector")
             if vector is None:
                 skipped += 1
             else:
@@ -107,7 +119,7 @@ def update_index(database, encoder):
         except (OSError, FaceError):
             skipped += 1
 
-    if entries != previous or not index.exists():
+    if not read_only and (entries != previous or not index.exists()):
         temporary = None
         try:
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=index.parent, delete=False) as f:
@@ -128,13 +140,56 @@ def valid_vector(vector):
 def find_match(query, candidates):
     if not candidates:
         raise FaceError("未找到可用的人员照片，请先在管理端关联单人正脸照片")
-    scores = np.asarray([vector for _, vector in candidates], dtype=np.float32) @ query
+    return best_student(query, [student for student, _ in candidates],
+                        np.asarray([vector for _, vector in candidates], dtype=np.float32))
+
+
+def best_student(query, students, vectors):
+    if not students:
+        raise FaceError("索引准备中，或没有可用的人员照片")
+    scores = vectors @ query
     best = int(np.argmax(scores))
     if scores[best] < MIN_SIMILARITY:
         raise FaceError("未找到匹配人员，请重拍或按姓名登记")
     if len(scores) > 1 and scores[best] - np.partition(scores, -2)[-2] < MIN_MARGIN:
         raise FaceError("有多名相似人员，请按姓名登记")
-    return candidates[best][0]
+    return students[best]
+
+
+def emit(result):
+    print(json.dumps(result, ensure_ascii=True), flush=True)
+
+
+def live(database, encoder):
+    last_refresh = float("-inf")
+    students = []
+    vectors = None
+    emit({"ready": True})
+    for line in sys.stdin.buffer:
+        try:
+            image, faces = encoder.detect(base64.b64decode(line.rstrip(b"\r\n"), validate=True))
+        except (ValueError, cv2.error):
+            emit({"error": "无法读取摄像头画面", "boxes": []})
+            continue
+        height, width = image.shape[:2]
+        if faces is None:
+            emit({"boxes": []})
+            continue
+        result = {"boxes": [[float(x / width), float(y / height), float(w / width), float(h / height)]
+                            for x, y, w, h, *_ in faces]}
+        try:
+            if len(faces) != 1:
+                raise FaceError("请让一人进入画面")
+            if time.monotonic() - last_refresh >= 1:
+                candidates, _ = update_index(database, encoder, read_only=True)
+                students = [student for student, _ in candidates]
+                vectors = np.asarray([vector for _, vector in candidates], dtype=np.float32)
+                last_refresh = time.monotonic()
+            query = np.asarray(encoder.feature(image, faces[0]), dtype=np.float32)
+            result["student"] = best_student(query, students, vectors)
+        except (FaceError, OSError, sqlite3.Error, cv2.error) as error:
+            result["error"] = str(error) if isinstance(error, FaceError) else "暂时无法读取人脸索引"
+        emit(result)
 
 
 def main():
@@ -143,6 +198,12 @@ def main():
     if not database.is_file():
         raise FaceError("当前数据目录未找到管理端人员库 students.db")
     encoder = Encoder(models)
+    mode = sys.argv[3] if len(sys.argv) > 3 else ""
+    if mode == "index":
+        candidates, skipped = update_index(database, encoder)
+        return {"indexed": len(candidates), "skipped": skipped}
+    if mode == "live":
+        return live(database, encoder)
     image = sys.stdin.buffer.read(12 * 1024 * 1024 + 1)
     if not image or len(image) > 12 * 1024 * 1024:
         raise FaceError("未收到有效的摄像头照片")
@@ -158,4 +219,5 @@ if __name__ == "__main__":
         result = {"error": str(error)}
     except (OSError, ValueError, sqlite3.Error, cv2.error):
         result = {"error": "无法读取人员库、写入索引或加载人脸模型，请检查本机配置"}
-    print(json.dumps(result, ensure_ascii=True))
+    if result is not None:
+        emit(result)

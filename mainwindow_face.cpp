@@ -10,9 +10,107 @@
 #include <QMessageBox>
 #include <QNetworkInterface>
 #include <QProcess>
-#include <QProgressDialog>
+#include <QCamera>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QLabel>
+#include <QMediaCaptureSession>
+#include <QMediaDevices>
+#include <QPainter>
+#include <QVBoxLayout>
+#include <QVideoSink>
+#include <utility>
 #include <QPushButton>
 #include <QStandardPaths>
+
+namespace {
+struct FaceRuntime {
+    QString python;
+    QString script;
+    QDir models;
+    bool ready() const
+    {
+        return !python.isEmpty() && QFileInfo(script).isFile()
+            && models.exists(QStringLiteral("face_detection_yunet_2023mar.onnx"))
+            && models.exists(QStringLiteral("face_recognition_sface_2021dec.onnx"));
+    }
+    QStringList arguments(const QString &database, const QString &mode) const
+    {
+        return {script, database, models.absolutePath(), mode};
+    }
+};
+
+FaceRuntime faceRuntime()
+{
+    const QDir app(QCoreApplication::applicationDirPath());
+    const QString script = app.filePath(QStringLiteral("tools/face_lookup.py"));
+    const QDir models(app.filePath(QStringLiteral("face-models")));
+#ifdef Q_OS_WIN
+    QString python = app.filePath(QStringLiteral("face-runtime/Scripts/python.exe"));
+#else
+    QString python = app.filePath(QStringLiteral("face-runtime/bin/python"));
+#endif
+    if (!QFileInfo(python).isFile())
+        python = QStandardPaths::findExecutable(QStringLiteral("python"));
+    return {python, script, models};
+}
+
+class FacePreview final : public QWidget {
+public:
+    explicit FacePreview(QWidget *parent) : QWidget(parent) { setMinimumSize(480, 320); }
+    QImage frame;
+    QJsonArray boxes;
+    bool matched = false;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::black);
+        if (frame.isNull()) return;
+        const QSize size = frame.size().scaled(this->size(), Qt::KeepAspectRatio);
+        const QRect area(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+        painter.drawImage(area, frame);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setClipRect(area);
+        painter.setPen(QPen(matched ? QColor("#48df9a") : QColor("#62bfff"), 3));
+        for (const auto &value : boxes) {
+            const auto box = value.toArray();
+            if (box.size() != 4) continue;
+            painter.drawRoundedRect(QRectF(area.x() + area.width() * box[0].toDouble(),
+                                           area.y() + area.height() * box[1].toDouble(),
+                                           area.width() * box[2].toDouble(),
+                                           area.height() * box[3].toDouble()), 6, 6);
+        }
+    }
+};
+} // namespace
+
+void MainWindow::scheduleFaceIndex()
+{
+    if (m_role != 0 || qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH")) return;
+    m_faceIndexPending = true;
+    if (m_faceIndexProcess) return;
+    const auto runtime = faceRuntime();
+    if (!runtime.ready() || !QFileInfo(m_dbPath).isFile()) return;
+    m_faceIndexPending = false;
+    auto *process = new QProcess(this);
+    m_faceIndexProcess = process;
+    auto finished = [this, process] {
+        if (m_faceIndexProcess != process) return;
+        m_faceIndexProcess = nullptr;
+        process->deleteLater();
+        if (m_faceIndexPending) scheduleFaceIndex();
+    };
+    connect(process, &QProcess::finished, this, finished);
+    connect(process, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finished();
+    });
+    process->start(runtime.python, runtime.arguments(m_dbPath, QStringLiteral("index")));
+}
 
 void MainWindow::registerByFace()
 {
@@ -33,89 +131,162 @@ void MainWindow::registerByFace()
         QMessageBox::information(this, title, QStringLiteral("当前数据目录没有管理端人员库，请先关联人员照片。"));
         return;
     }
-    const QDir app(QCoreApplication::applicationDirPath());
-    const QString script = app.filePath(QStringLiteral("tools/face_lookup.py"));
-    const QDir models(app.filePath(QStringLiteral("face-models")));
-#ifdef Q_OS_WIN
-    QString python = app.filePath(QStringLiteral("face-runtime/Scripts/python.exe"));
-#else
-    QString python = app.filePath(QStringLiteral("face-runtime/bin/python"));
-#endif
-    if (!QFileInfo(python).isFile())
-        python = QStandardPaths::findExecutable(QStringLiteral("python"));
-    if (python.isEmpty() || !QFileInfo(script).isFile()
-        || !models.exists(QStringLiteral("face_detection_yunet_2023mar.onnx"))
-        || !models.exists(QStringLiteral("face_recognition_sface_2021dec.onnx"))) {
+    const auto runtime = faceRuntime();
+    if (!runtime.ready()) {
         QMessageBox::information(this, title, QStringLiteral("人脸识别组件尚未安装。请按人脸登记安装说明配置后重试。"));
         return;
     }
-
-    QImage image = captureCameraImage(QStringLiteral("拍摄正脸"), QStringLiteral("识别"));
-    if (image.isNull()) return;
-    if (qMax(image.width(), image.height()) > 960)
-        image = image.scaled(960, 960, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    QByteArray data;
-    QBuffer buffer(&data);
-    buffer.open(QIODevice::WriteOnly);
-    if (!image.save(&buffer, "JPEG", 90)) {
-        QMessageBox::warning(this, title, QStringLiteral("无法读取拍摄结果，请重拍。"));
+    const auto devices = QMediaDevices::videoInputs();
+    if (devices.isEmpty()) {
+        QMessageBox::information(this, title, QStringLiteral("没有检测到可用摄像头。"));
         return;
     }
 
-    QProgressDialog progress(QStringLiteral("正在更新照片索引并识别…"), QStringLiteral("取消"),
-                             0, 0, this);
-    progress.setWindowTitle(title);
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(250);
+    QDialog dialog(this);
+    dialog.setWindowTitle(title);
+    dialog.resize(720, 570);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *device = new QComboBox(&dialog);
+    device->setAccessibleName(QStringLiteral("摄像头"));
+    for (const auto &item : devices) device->addItem(item.description());
+    const auto defaultDevice = QMediaDevices::defaultVideoInput();
+    const int deviceIndex = devices.indexOf(defaultDevice);
+    device->setCurrentIndex(qMax(0, deviceIndex));
+    if (devices.size() > 1) layout->addWidget(device);
+    else device->hide();
+    auto *preview = new FacePreview(&dialog);
+    layout->addWidget(preview, 1);
+    auto *status = new QLabel(QStringLiteral("正在启动摄像头与识别…"), &dialog);
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *use = buttons->addButton(QStringLiteral("填入登记表"), QDialogButtonBox::AcceptRole);
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    use->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(use, &QPushButton::clicked, &dialog, &QDialog::accept);
+
     QProcess process;
-    QTimer timeout;
-    timeout.setSingleShot(true);
-    connect(&process, &QProcess::started, &progress, [&] {
-        process.write(data);
-        process.closeWriteChannel();
+    QVideoSink sink;
+    QCamera camera(devices.at(device->currentIndex()));
+    QMediaCaptureSession capture;
+    capture.setCamera(&camera);
+    capture.setVideoSink(&sink);
+    QElapsedTimer submitted;
+    QTimer expiry;
+    expiry.setSingleShot(true);
+    Student student;
+    int streak = 0;
+    bool ready = false;
+    bool inFlight = false;
+    bool discardFrame = false;
+    QByteArray output;
+    auto clearMatch = [&] {
+        student = {};
+        streak = 0;
+        preview->boxes = {};
+        preview->matched = false;
+        preview->update();
+        use->setEnabled(false);
+    };
+    connect(device, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        clearMatch();
+        expiry.stop();
+        discardFrame = inFlight;
+        preview->frame = {};
+        camera.setCameraDevice(devices.at(index));
+        status->setText(QStringLiteral("等待摄像头画面…"));
+        camera.start();
     });
-    connect(&process, &QProcess::finished, &progress, &QDialog::accept);
-    connect(&process, &QProcess::errorOccurred, &progress, [&](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) progress.accept();
+    connect(&expiry, &QTimer::timeout, &dialog, [&] {
+        clearMatch();
+        status->setText(QStringLiteral("等待最新画面…"));
     });
-    connect(&timeout, &QTimer::timeout, &progress, &QDialog::accept);
-    QTimer::singleShot(0, &progress, [&] {
-        timeout.start(600000);
-        process.start(python, {script, database, models.absolutePath()});
+    connect(&camera, &QCamera::errorOccurred, &dialog, [&](QCamera::Error, const QString &message) {
+        clearMatch();
+        status->setText(message);
     });
-    const int result = progress.exec();
+    connect(&process, &QProcess::errorOccurred, &dialog, [&](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        status->setText(QStringLiteral("无法启动识别，请检查 Python 环境。"));
+    });
+    connect(&process, &QProcess::finished, &dialog, [&] {
+        expiry.stop();
+        ready = false;
+        clearMatch();
+        if (status->text().startsWith(QStringLiteral("正在")) || process.exitCode() != 0)
+            status->setText(QStringLiteral("识别组件已退出，请检查本机配置。"));
+    });
+    connect(&process, &QProcess::readyReadStandardOutput, &dialog, [&] {
+        output += process.readAllStandardOutput();
+        qsizetype end;
+        while ((end = output.indexOf('\n')) >= 0) {
+            const auto reply = QJsonDocument::fromJson(output.left(end)).object();
+            output.remove(0, end + 1);
+            if (reply.value(QStringLiteral("ready")).toBool()) {
+                ready = true;
+                status->setText(QStringLiteral("请面向摄像头"));
+                continue;
+            }
+            if (!ready) {
+                status->setText(reply.value(QStringLiteral("error")).toString(
+                    QStringLiteral("识别组件加载失败")));
+                continue;
+            }
+            inFlight = false;
+            if (std::exchange(discardFrame, false) || !submitted.isValid()
+                || submitted.elapsed() > 1000) continue;
+            expiry.start(850);
+            preview->boxes = reply.value(QStringLiteral("boxes")).toArray();
+            const auto match = reply.value(QStringLiteral("student")).toObject();
+            const int id = match.value(QStringLiteral("id")).toInt();
+            streak = id > 0 ? (student.id == id ? streak + 1 : 1) : 0;
+            student.id = id;
+            student.name = match.value(QStringLiteral("name")).toString();
+            student.department = match.value(QStringLiteral("department")).toString();
+            student.className = match.value(QStringLiteral("class_name")).toString();
+            student.gender = match.value(QStringLiteral("gender")).toString();
+            student.boarding = match.value(QStringLiteral("boarding")).toString();
+            preview->matched = streak >= 2 && !student.name.isEmpty();
+            preview->update();
+            use->setEnabled(preview->matched);
+            status->setText(id > 0
+                ? QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className)
+                : reply.value(QStringLiteral("error")).toString(QStringLiteral("请面向摄像头")));
+        }
+    });
+    connect(&sink, &QVideoSink::videoFrameChanged, &dialog, [&](const QVideoFrame &frame) {
+        const QImage image = frame.toImage();
+        if (image.isNull()) return;
+        preview->frame = image;
+        preview->update();
+        if (!ready || inFlight || (submitted.isValid() && submitted.elapsed() < 100)) return;
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        buffer.open(QIODevice::WriteOnly);
+        const QImage input = qMax(image.width(), image.height()) > 640
+            ? image.scaled(640, 640, Qt::KeepAspectRatio, Qt::FastTransformation) : image;
+        if (!input.save(&buffer, "JPEG", 80)) return;
+        const QByteArray packet = jpeg.toBase64() + '\n';
+        inFlight = process.write(packet) == packet.size();
+        submitted.start();
+    });
+    process.start(runtime.python, runtime.arguments(database, QStringLiteral("live")));
+    camera.start();
+    const int result = dialog.exec();
+    const bool accepted = result == QDialog::Accepted && use->isEnabled() && expiry.isActive();
+    disconnect(&process, nullptr, &dialog, nullptr);
+    disconnect(&sink, nullptr, &dialog, nullptr);
+    disconnect(&camera, nullptr, &dialog, nullptr);
+    camera.stop();
     if (process.state() != QProcess::NotRunning) {
         process.kill();
-        process.waitForFinished(1000);
+        process.waitForFinished(500);
     }
-    if (result != QDialog::Accepted || progress.wasCanceled()) return;
-    if (!timeout.isActive()) {
-        QMessageBox::warning(this, title, QStringLiteral("人脸索引更新超时，请检查照片目录后重试。"));
-        return;
-    }
-    const QJsonObject reply = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
-    const QJsonObject match = reply.value(QStringLiteral("student")).toObject();
-    Student student;
-    student.id = match.value(QStringLiteral("id")).toInt();
-    student.name = match.value(QStringLiteral("name")).toString();
-    student.department = match.value(QStringLiteral("department")).toString();
-    student.className = match.value(QStringLiteral("class_name")).toString();
-    student.gender = match.value(QStringLiteral("gender")).toString();
-    student.boarding = match.value(QStringLiteral("boarding")).toString();
-    if (student.id <= 0 || student.name.trimmed().isEmpty()) {
-        QMessageBox::information(this, title, reply.value(QStringLiteral("error")).toString(
-            QStringLiteral("无法启动识别，请检查 Python 和 OpenCV 安装。")));
-        return;
-    }
-    QMessageBox confirm(QMessageBox::Question, title,
-                        QStringLiteral("使用此人员档案？\n\n%1\n%2 · %3")
-                            .arg(student.name, student.department, student.className),
-                        QMessageBox::Cancel, this);
-    confirm.setTextFormat(Qt::PlainText);
-    const auto *use = confirm.addButton(QStringLiteral("填入登记表"), QMessageBox::AcceptRole);
-    confirm.setDefaultButton(QMessageBox::Cancel);
-    confirm.exec();
-    if (confirm.clickedButton() != use) return;
+    if (!accepted || !m_netClient || !m_netClient->isReady()
+        || !isLocal(m_slaveHost)) return;
     m_regSearchTimer.stop();
     m_activeRegSearchId = 0;
     hideRegSuggestions();
