@@ -63,6 +63,24 @@ FaceRuntime faceRuntime()
     return {python, script, models};
 }
 
+QRectF singleFaceBox(const QJsonArray &boxes)
+{
+    if (boxes.size() != 1) return {};
+    const auto box = boxes.first().toArray();
+    if (box.size() != 4) return {};
+    return QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+}
+
+bool continuesFaceTrack(const QRectF &previous, const QRectF &current)
+{
+    const QRectF overlap = previous.intersected(current);
+    if (overlap.isEmpty()) return false;
+    const qreal intersection = overlap.width() * overlap.height();
+    const qreal combined = previous.width() * previous.height()
+        + current.width() * current.height() - intersection;
+    return intersection >= combined * 0.30;
+}
+
 class FacePreview final : public QWidget {
 public:
     explicit FacePreview(QWidget *parent) : QWidget(parent)
@@ -81,9 +99,8 @@ public:
     void setBoxes(const QJsonArray &value, bool animate = true)
     {
         motion.stop();
-        const auto box = value.size() == 1 ? value.first().toArray() : QJsonArray{};
-        if (box.size() == 4) {
-            const QRectF target(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+        const QRectF target = singleFaceBox(value);
+        if (!target.isEmpty()) {
             if (animate && boxes.size() == 1 && shownBox.intersects(target)) {
                 motion.setStartValue(shownBox);
                 motion.setEndValue(target);
@@ -409,18 +426,18 @@ void MainWindow::registerByFace()
             }
             if (!submitted.isValid() || (!fromStill && submitted.elapsed() > 1800)) continue;
             expiry.start(fromStill ? 10000 : 1500);
-            preview->setBoxes(reply.value(QStringLiteral("boxes")).toArray(), !fromStill);
+            const auto boxes = reply.value(QStringLiteral("boxes")).toArray();
+            const bool sameTrack = !fromStill
+                && continuesFaceTrack(singleFaceBox(preview->boxes), singleFaceBox(boxes));
+            preview->setBoxes(boxes, sameTrack);
             const auto match = reply.value(QStringLiteral("student")).toObject();
             const int id = match.value(QStringLiteral("id")).toInt();
-            if (!fromStill && id <= 0 && !lastIdentity.isEmpty()) {
-                // Keep the last identity visible and require a fresh match before submitting.
-                preview->matched = false;
-                preview->update();
-                use->setEnabled(false);
-                streak = 0;
+            if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()) {
+                preview->matched = true;
+                use->setEnabled(true);
                 continue;
             }
-            streak = id > 0 ? (fromStill ? 2 : student.id == id ? qMin(2, streak + 1) : 1) : 0;
+            streak = id > 0 ? (fromStill ? 2 : sameTrack && student.id == id ? qMin(2, streak + 1) : 1) : 0;
             student.id = id;
             student.name = match.value(QStringLiteral("name")).toString();
             student.department = match.value(QStringLiteral("department")).toString();
