@@ -67,6 +67,15 @@ with tempfile.TemporaryDirectory() as directory:
         x, y, width, height = match["boxes"][0]
         assert 0 <= x < 1 and 0 <= y < 1 and 0 < width < 1 and 0 < height < 1
     assert empty_frame == {"boxes": []}
+    # Exercise a camera-like wide frame with the same resize and JPEG quality
+    # used by registration, then compare both entry points.
+    image = cv2.imdecode(np.frombuffer(query, np.uint8), cv2.IMREAD_COLOR)
+    height, width = image.shape[:2]
+    wide = cv2.copyMakeBorder(image, 40, 40, width // 2, width // 2, cv2.BORDER_CONSTANT)
+    scale = 960 / max(wide.shape[:2])
+    wide = cv2.resize(wide, (960, round(wide.shape[0] * scale)))
+    camera_frame = cv2.imencode(".jpg", wide, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+    assert lookup(camera_frame)["student"]["id"] == live(camera_frame)[0]["student"]["id"] == 1
     assert cache.stat().st_mtime_ns == timestamp
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO students VALUES (3, 'Duplicate', 'A', 'B', '', '', 'portrait.jpg')")

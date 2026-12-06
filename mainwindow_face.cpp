@@ -16,6 +16,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QImageCapture>
 #include <QJsonArray>
 #include <QLabel>
 #include <QMediaCaptureSession>
@@ -198,6 +199,8 @@ void MainWindow::registerByFace()
     status->setWordWrap(true);
     layout->addWidget(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *still = buttons->addButton(QStringLiteral("拍照识别"), QDialogButtonBox::ActionRole);
+    still->setEnabled(false);
     auto *use = buttons->addButton(QStringLiteral("填入登记表"), QDialogButtonBox::AcceptRole);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     use->setEnabled(false);
@@ -208,17 +211,45 @@ void MainWindow::registerByFace()
     QProcess process;
     QVideoSink sink;
     QCamera camera(devices.at(device->currentIndex()));
+    QImageCapture stillCapture;
     QMediaCaptureSession capture;
     capture.setCamera(&camera);
     capture.setVideoSink(&sink);
+    capture.setImageCapture(&stillCapture);
     QElapsedTimer submitted;
     QTimer expiry;
     expiry.setSingleShot(true);
+    QTimer statusDelay;
+    statusDelay.setSingleShot(true);
+    QString pendingStatus;
+    const auto showStatus = [&](const QString &message) {
+        statusDelay.stop();
+        pendingStatus.clear();
+        if (status->text() != message) status->setText(message);
+    };
+    const auto debounceStatus = [&](const QString &message) {
+        if (message == status->text()) {
+            statusDelay.stop();
+            pendingStatus.clear();
+        } else if (pendingStatus != message) {
+            pendingStatus = message;
+            statusDelay.start(650);
+        }
+    };
+    connect(&statusDelay, &QTimer::timeout, &dialog, [&] {
+        const QString message = pendingStatus;
+        showStatus(message);
+    });
     Student student;
     int streak = 0;
     bool ready = false;
     bool inFlight = false;
     bool discardFrame = false;
+    bool waitingForStill = false;
+    bool stillInFlight = false;
+    bool holdStillResult = false;
+    QImage stillImage;
+    QImage capturedStill;
     QByteArray output;
     auto clearMatch = [&] {
         student = {};
@@ -232,29 +263,86 @@ void MainWindow::registerByFace()
         clearMatch();
         expiry.stop();
         discardFrame = inFlight;
+        waitingForStill = false;
+        holdStillResult = false;
+        stillImage = {};
+        capturedStill = {};
         preview->frame = {};
         camera.setCameraDevice(devices.at(index));
-        status->setText(QStringLiteral("等待摄像头画面…"));
+        showStatus(QStringLiteral("等待摄像头画面…"));
         camera.start();
     });
     connect(&expiry, &QTimer::timeout, &dialog, [&] {
+        holdStillResult = false;
         clearMatch();
-        status->setText(QStringLiteral("等待最新画面…"));
+        debounceStatus(QStringLiteral("请面向摄像头"));
     });
     connect(&camera, &QCamera::errorOccurred, &dialog, [&](QCamera::Error, const QString &message) {
         clearMatch();
-        status->setText(message);
+        showStatus(message);
     });
     connect(&process, &QProcess::errorOccurred, &dialog, [&](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
-        status->setText(QStringLiteral("无法启动识别，请检查 Python 环境。"));
+        showStatus(QStringLiteral("无法启动识别，请检查 Python 环境。"));
     });
     connect(&process, &QProcess::finished, &dialog, [&] {
         expiry.stop();
         ready = false;
+        still->setEnabled(false);
         clearMatch();
         if (status->text().startsWith(QStringLiteral("正在")) || process.exitCode() != 0)
-            status->setText(QStringLiteral("识别组件已退出，请检查本机配置。"));
+            showStatus(QStringLiteral("识别组件已退出，请检查本机配置。"));
+    });
+    auto sendImage = [&](const QImage &image) {
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        buffer.open(QIODevice::WriteOnly);
+        const QImage input = qMax(image.width(), image.height()) > 960
+            ? image.scaled(960, 960, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image;
+        if (!input.save(&buffer, "JPEG", 90)) return false;
+        const QByteArray packet = jpeg.toBase64() + '\n';
+        inFlight = process.write(packet) == packet.size();
+        submitted.start();
+        return inFlight;
+    };
+    auto updateStillButton = [&] {
+        still->setEnabled(ready && stillCapture.isReadyForCapture()
+                          && !waitingForStill && !stillInFlight);
+    };
+    connect(&stillCapture, &QImageCapture::readyForCaptureChanged, &dialog, updateStillButton);
+    connect(still, &QPushButton::clicked, &dialog, [&] {
+        if (!stillCapture.isReadyForCapture()) return;
+        clearMatch();
+        expiry.stop();
+        holdStillResult = false;
+        waitingForStill = true;
+        discardFrame = inFlight;
+        updateStillButton();
+        showStatus(QStringLiteral("正在拍照识别…"));
+        if (stillCapture.capture() < 0) {
+            waitingForStill = false;
+            updateStillButton();
+            showStatus(QStringLiteral("拍摄失败，请重试"));
+        }
+    });
+    auto sendStill = [&] {
+        if (inFlight || stillImage.isNull()) return;
+        waitingForStill = false;
+        capturedStill = std::exchange(stillImage, QImage{});
+        stillInFlight = sendImage(capturedStill);
+        updateStillButton();
+        if (!stillInFlight) showStatus(QStringLiteral("无法读取拍摄结果，请重试"));
+    };
+    connect(&stillCapture, &QImageCapture::imageCaptured, &dialog, [&](int, const QImage &image) {
+        if (!waitingForStill) return;
+        stillImage = image;
+        sendStill();
+    });
+    connect(&stillCapture, &QImageCapture::errorOccurred, &dialog,
+            [&](int, QImageCapture::Error, const QString &message) {
+        waitingForStill = false;
+        updateStillButton();
+        showStatus(message);
     });
     connect(&process, &QProcess::readyReadStandardOutput, &dialog, [&] {
         output += process.readAllStandardOutput();
@@ -264,22 +352,29 @@ void MainWindow::registerByFace()
             output.remove(0, end + 1);
             if (reply.value(QStringLiteral("ready")).toBool()) {
                 ready = true;
-                status->setText(QStringLiteral("请面向摄像头"));
+                showStatus(QStringLiteral("请面向摄像头"));
+                updateStillButton();
                 continue;
             }
             if (!ready) {
-                status->setText(reply.value(QStringLiteral("error")).toString(
+                showStatus(reply.value(QStringLiteral("error")).toString(
                     QStringLiteral("识别组件加载失败")));
                 continue;
             }
             inFlight = false;
-            if (std::exchange(discardFrame, false) || !submitted.isValid()
-                || submitted.elapsed() > 1000) continue;
-            expiry.start(850);
+            const bool fromStill = std::exchange(stillInFlight, false);
+            updateStillButton();
+            if (std::exchange(discardFrame, false)) {
+                if (waitingForStill) sendStill();
+                else stillImage = {};
+                continue;
+            }
+            if (!submitted.isValid() || (!fromStill && submitted.elapsed() > 1800)) continue;
+            expiry.start(fromStill ? 10000 : 1500);
             preview->boxes = reply.value(QStringLiteral("boxes")).toArray();
             const auto match = reply.value(QStringLiteral("student")).toObject();
             const int id = match.value(QStringLiteral("id")).toInt();
-            streak = id > 0 ? (student.id == id ? streak + 1 : 1) : 0;
+            streak = id > 0 ? (fromStill || student.id == id ? 2 : 1) : 0;
             student.id = id;
             student.name = match.value(QStringLiteral("name")).toString();
             student.department = match.value(QStringLiteral("department")).toString();
@@ -287,28 +382,30 @@ void MainWindow::registerByFace()
             student.gender = match.value(QStringLiteral("gender")).toString();
             student.boarding = match.value(QStringLiteral("boarding")).toString();
             preview->matched = streak >= 2 && !student.name.isEmpty();
+            if (fromStill && preview->matched) {
+                holdStillResult = true;
+                preview->frame = std::exchange(capturedStill, QImage{});
+            }
             preview->update();
             use->setEnabled(preview->matched);
-            status->setText(id > 0
-                ? QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className)
-                : reply.value(QStringLiteral("error")).toString(QStringLiteral("请面向摄像头")));
+            if (preview->matched)
+                showStatus(QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className));
+            else if (fromStill) {
+                capturedStill = {};
+                showStatus(reply.value(QStringLiteral("error")).toString(QStringLiteral("照片中未检测到人脸")));
+            } else
+                debounceStatus(preview->boxes.isEmpty() ? QStringLiteral("请面向摄像头")
+                    : preview->boxes.size() > 1 ? QStringLiteral("请让一人进入画面")
+                    : reply.value(QStringLiteral("error")).toString(QStringLiteral("正在匹配，请保持正脸")));
         }
     });
     connect(&sink, &QVideoSink::videoFrameChanged, &dialog, [&](const QVideoFrame &frame) {
         const QImage image = frame.toImage();
-        if (image.isNull()) return;
+        if (image.isNull() || holdStillResult) return;
         preview->frame = image;
         preview->update();
-        if (!ready || inFlight || (submitted.isValid() && submitted.elapsed() < 100)) return;
-        QByteArray jpeg;
-        QBuffer buffer(&jpeg);
-        buffer.open(QIODevice::WriteOnly);
-        const QImage input = qMax(image.width(), image.height()) > 640
-            ? image.scaled(640, 640, Qt::KeepAspectRatio, Qt::FastTransformation) : image;
-        if (!input.save(&buffer, "JPEG", 80)) return;
-        const QByteArray packet = jpeg.toBase64() + '\n';
-        inFlight = process.write(packet) == packet.size();
-        submitted.start();
+        if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < 100)) return;
+        sendImage(image);
     });
     process.start(runtime.python, runtime.arguments(database, QStringLiteral("live")));
     camera.start();
