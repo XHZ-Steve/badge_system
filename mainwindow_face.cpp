@@ -50,7 +50,9 @@ FaceRuntime faceRuntime()
     const QString script = app.filePath(QStringLiteral("tools/face_lookup.py"));
     const QDir models(app.filePath(QStringLiteral("face-models")));
 #ifdef Q_OS_WIN
-    QString python = app.filePath(QStringLiteral("face-runtime/Scripts/python.exe"));
+    QString python = app.filePath(QStringLiteral("face-runtime/python.exe"));
+    if (!QFileInfo(python).isFile())
+        python = app.filePath(QStringLiteral("face-runtime/Scripts/python.exe"));
 #else
     QString python = app.filePath(QStringLiteral("face-runtime/bin/python"));
 #endif
@@ -341,8 +343,15 @@ void MainWindow::registerByFace()
         ready = false;
         still->setEnabled(false);
         clearMatch();
-        if (status->text().startsWith(QStringLiteral("正在")) || process.exitCode() != 0)
-            showStatus(QStringLiteral("识别组件已退出，请检查本机配置。"));
+        if (status->text().startsWith(QStringLiteral("正在")) || process.exitCode() != 0) {
+            const auto error = process.readAllStandardError();
+            if (error.contains("No Python at") || error.contains("Unable to create process"))
+                showStatus(QStringLiteral("此识别环境依赖原电脑上的 Python，请使用新版便携包。"));
+            else if (error.contains("DLL load failed") || error.contains("ModuleNotFoundError"))
+                showStatus(QStringLiteral("人脸识别运行库缺失，请完整解压便携包。"));
+            else
+                showStatus(QStringLiteral("识别组件已退出，请检查运行库和模型文件。"));
+        }
     });
     auto sendImage = [&](const QImage &image) {
         QByteArray jpeg;

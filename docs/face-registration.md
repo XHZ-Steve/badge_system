@@ -1,5 +1,17 @@
 # 人脸快速登记
 
+## 在其他 Windows 电脑使用
+
+将 `BadgeSystem-portable-windows-x64.zip` 完整解压后运行 `BadgeSystem.exe`。包内的 `face-runtime/python.exe`、OpenCV、模型和运行库可以随目录移动。请在新电脑的设置中指定人员数据库目录，并确认人员档案关联的照片在新电脑可读。
+
+从已编译并安装人脸组件的 `build-codex` 重新打包：
+
+```powershell
+& build-codex/face-runtime/Scripts/python.exe tools/package-windows-portable.py build-codex
+```
+
+## 开发电脑配置
+
 在已安装 Python 3 的 Windows 电脑上，从项目目录执行：
 
 ```powershell
