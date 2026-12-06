@@ -214,6 +214,8 @@ private:
     void scheduleFaceIndex();
     void updateWebRegistration();
     void confirmWebRegistrationPayment();
+    void refreshPendingPayments();
+    QTableWidget *m_pendingPaymentTable = nullptr;
     QHttpServer *m_webRegistration = nullptr;
     QLabel *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;

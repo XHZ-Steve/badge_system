@@ -2313,6 +2313,7 @@ void MainWindow::refreshPrintTasks()
     QString kw = m_taskSearchEdit->text().trimmed();
 
     const QVector<TaskProto::PrintTask> allTasks = m_db.printTasks();
+    refreshPendingPayments();
     if (m_taskTabDot) {
         bool hasPendingTask = false;
         for (const TaskProto::PrintTask &task : allTasks) {
@@ -2329,6 +2330,7 @@ void MainWindow::refreshPrintTasks()
     for (const TaskProto::PrintTask &task : allTasks) {
         if (!status.isEmpty() && task.status != status) continue;
         if (task.status == QStringLiteral("待审核")
+            || task.status == QStringLiteral("待付款")
             || task.status == QStringLiteral("已覆盖")) continue;
         if (!reason.isEmpty() && task.reason != reason) continue;
         Student linked = task.studentId > 0 ? m_db.get(task.studentId) : Student{};

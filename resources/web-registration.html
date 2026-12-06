@@ -2,168 +2,206 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>胸卡补办登记</title>
+<title>胸卡登记</title>
 <style>
-:root{color-scheme:light;font-family:"Microsoft YaHei",system-ui,sans-serif;color:#142b25;background:#f0f4f1}
-*{box-sizing:border-box}body{margin:0}main{width:min(100% - 32px,540px);margin:clamp(24px,7vh,72px) auto}
-header{border-bottom:3px solid #136849;margin-bottom:24px;padding-bottom:15px}h1{margin:0;font-size:clamp(26px,6vw,36px)}
-form{background:white;border:1px solid #cfdbd3;border-radius:14px;padding:clamp(16px,5vw,28px)}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:block;font-weight:600;margin-bottom:14px}
-input:not([type=checkbox]),textarea{margin-top:6px;width:100%;font:inherit;padding:10px 12px;min-height:46px;border:1px solid #8da398;border-radius:8px}
-textarea{resize:vertical;min-height:74px}fieldset{border:0;padding:0;margin:0 0 14px}legend{font-weight:600;margin-bottom:8px}
-.options{display:flex;flex-wrap:wrap;gap:8px}.options label{display:flex;align-items:center;gap:5px;border:1px solid #b9c9bf;border-radius:8px;min-height:44px;padding:0 9px;margin:0;font-weight:400}
-input[type=checkbox]{accent-color:#136849}button{width:100%;min-height:48px;border:none;border-radius:8px;background:#136849;color:white;font:inherit;font-weight:700;transition:background-color .15s}button:hover{background:#0b5238}button:disabled{opacity:.65}
-:focus-visible{outline:3px solid #147e58;outline-offset:3px}#result{margin:12px 0 0;color:#31584a;line-height:1.5}#result:empty{display:none}#result.error{color:#9e2e28}
-[hidden]{display:none!important}.face{margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid #cfdbd3}
-.face-actions{display:flex;gap:8px;flex-wrap:wrap}.face button{width:auto;padding:0 14px}.face button.secondary{background:#e8f1eb;color:#154638}
-.face video,.face img{width:100%;max-height:260px;object-fit:contain;background:#152820;border-radius:8px;margin:10px 0}
-#face-status{margin:8px 0 0;color:#31584a}#face-status:empty{display:none}
-@media(max-width:360px){.row{grid-template-columns:1fr}}@media(prefers-reduced-motion:reduce){button{transition:none}}
+:root{color-scheme:light dark;font-family:system-ui,"Microsoft YaHei",sans-serif;--bg:#edf4ef;--panel:#fff;--ink:#142c23;--muted:#426156;--line:#b5c9be;--accent:#136849;--button:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#101916;--panel:#182621;--ink:#e7f5ed;--muted:#adc8bb;--line:#486458;--accent:#7ed8ae;--button:#10251a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}[hidden]{display:none!important}main{width:min(100% - 32px,520px);margin:clamp(24px,7dvh,72px) auto}
+h1{margin:0 0 22px;font-size:clamp(26px,6vw,36px)}.scan{text-align:center}.lens{width:min(74vw,320px);aspect-ratio:1;margin:0 auto 20px;border-radius:50%;overflow:hidden;background:#132720;box-shadow:0 0 0 3px var(--line),0 0 0 9px var(--panel);position:relative}
+.lens video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}.lens::after{content:"";position:absolute;inset:14%;border:1px dashed #ffffffab;border-radius:50%;pointer-events:none}
+button{width:100%;min-height:48px;border:0;border-radius:9px;background:var(--accent);color:var(--button);font:inherit;font-weight:700;transition:opacity .18s}button:hover{opacity:.88}button:disabled{opacity:.48}
+button.secondary{background:var(--panel);color:var(--ink);border:1px solid var(--line)}:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+form{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(16px,5vw,26px)}.person{border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:16px}.person strong{display:block;font-size:22px}.person span,.status{color:var(--muted)}.status:empty{display:none}
+label{display:block;font-weight:600;margin-bottom:15px}select,input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:6px;padding:10px;min-height:46px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}textarea{resize:vertical}
+fieldset{border:0;padding:0;margin:16px 0}legend{font-weight:700;margin-bottom:7px}.options{display:grid;grid-template-columns:1fr 1fr;gap:8px}.options label{display:flex;align-items:center;gap:5px;min-height:44px;padding:6px;border:1px solid var(--line);border-radius:8px;margin:0;font-size:.92rem}input[type=checkbox]{accent-color:var(--accent)}.total{display:flex;justify-content:space-between;align-items:center;margin:16px 0;font-weight:700}.total output{font-size:24px;color:var(--accent)}.proof video,.proof img{width:100%;max-height:220px;object-fit:contain;background:#132720;border-radius:8px;margin:8px 0}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
 </style>
 <main>
-<header><h1>胸卡补办登记</h1></header>
-<form id="registration">
-  <section class="face" aria-label="人脸查找档案">
-    <input id="face-file" type="file" accept="image/*" capture="user" hidden>
-    <div class="face-actions">
-      <button id="face-open" type="button" class="secondary">拍摄人脸</button>
-      <button id="face-match" type="button" hidden>识别照片</button>
-      <button id="face-close" type="button" class="secondary" hidden>关闭相机</button>
-    </div>
-    <video id="face-video" autoplay muted playsinline hidden></video>
-    <img id="face-preview" alt="待识别照片预览" hidden>
-    <p id="face-status" role="status" aria-live="polite"></p>
-  </section>
-  <div class="row">
-    <label>姓名<input name="name" required maxlength="60" autocomplete="name"></label>
-    <label>班级<input name="className" required maxlength="80"></label>
-  </div>
-  <label>专业部（选填）<input name="department" maxlength="80"></label>
-  <fieldset><legend>配件</legend><div class="options">
-    <label><input type="checkbox" checked disabled>卡片</label>
-    <label><input type="checkbox" name="accessories" value="卡壳">卡壳</label>
-    <label><input type="checkbox" name="accessories" value="挂绳">挂绳</label>
-    <label><input type="checkbox" name="accessories" value="打印照片">打印照片</label>
-  </div></fieldset>
-  <label>备注（选填）<textarea name="note" maxlength="200"></textarea></label>
-  <button type="submit">提交补办登记</button>
-  <p id="result" role="status" aria-live="polite"></p>
+<section id="scan" class="scan">
+<h1>胸卡登记</h1>
+<div class="lens"><video id="face-video" autoplay muted playsinline aria-label="人脸摄像头画面"></video></div>
+<p id="face-status" class="status" role="status">请将人脸放入圆框</p>
+<button id="identify" disabled>识别人脸</button>
+<button id="retry-camera" class="secondary" hidden>打开摄像头</button>
+</section>
+<form id="registration" hidden>
+<h1>登记信息</h1>
+<div class="person"><strong id="name"></strong><span id="class"></span></div>
+<label>登记原因<select name="reason" required><option value="">请选择</option><option>损坏或丢失</option><option>更改住宿/走读</option><option>更换班级</option></select></label>
+<label id="boarding-row" hidden>变更后的住宿类型<select name="boarding"><option value="">请选择</option><option>走读</option><option>住宿</option></select></label>
+<label id="class-row" hidden>新班级<input name="newClass" maxlength="80"></label>
+<div id="proof-row" class="proof" hidden>
+<button type="button" id="proof-open" class="secondary">打开摄像头拍摄证明</button>
+<video id="proof-video" autoplay muted playsinline hidden aria-label="证明摄像头画面"></video>
+<button type="button" id="proof-capture" hidden>拍摄证明</button>
+<img id="proof-preview" alt="证明照片" hidden>
+</div>
+<fieldset><legend>配件</legend><div class="options">
+<label><input type="checkbox" checked disabled>卡片 <span data-price="card"></span></label>
+<label><input type="checkbox" name="accessories" value="卡壳" data-key="shell">卡壳 <span data-price="shell"></span></label>
+<label><input type="checkbox" name="accessories" value="挂绳" data-key="rope">挂绳 <span data-price="rope"></span></label>
+<label><input type="checkbox" name="accessories" value="打印照片" data-key="photo">打印照片 <span data-price="photo"></span></label>
+</div></fieldset>
+<label>备注（选填）<textarea name="note" maxlength="200"></textarea></label>
+<div class="total">应付合计 <output id="total" aria-live="polite"></output></div>
+<button type="submit">提交登记</button>
+<p id="result" class="status" role="status"></p>
 </form>
+<section id="done" hidden><h1>登记已提交</h1><p>请到管理端确认付款。</p><button id="again">登记下一位</button></section>
 </main>
 <script>
-const form = document.querySelector('#registration');
-const button = form.querySelector('button[type=submit]');
-const result = document.querySelector('#result');
-const faceFile = document.querySelector('#face-file');
-const faceOpen = document.querySelector('#face-open');
-const faceMatch = document.querySelector('#face-match');
-const faceClose = document.querySelector('#face-close');
-const video = document.querySelector('#face-video');
-const preview = document.querySelector('#face-preview');
-const faceStatus = document.querySelector('#face-status');
-let stream, photoUrl;
-let matching = false;
-function clearCamera() {
-  if (stream) stream.getTracks().forEach(track => track.stop());
+const $ = id => document.getElementById(id);
+const form = $('registration');
+const headers = {'X-Badge-Registration':'1'};
+const reason = form.elements.reason;
+let stream, token, prices, proof, proofUrl;
+function stopCamera() {
+  stream?.getTracks().forEach(track => track.stop());
   stream = null;
-  video.srcObject = null;
-  video.hidden = true;
-  if (photoUrl) URL.revokeObjectURL(photoUrl);
-  photoUrl = null;
-  preview.removeAttribute('src');
-  preview.hidden = true;
-  faceFile.value = '';
-  faceMatch.hidden = true;
-  faceClose.hidden = true;
+  for (const video of [$('face-video'), $('proof-video')]) video.srcObject = null;
 }
-faceClose.onclick = clearCamera;
-window.addEventListener('pagehide', clearCamera);
-faceOpen.onclick = async () => {
-  clearCamera();
-  faceStatus.textContent = '';
-  if (!navigator.mediaDevices?.getUserMedia) { faceFile.click(); return; }
-  faceOpen.disabled = true;
+window.addEventListener('pagehide', stopCamera);
+async function camera(video, facing) {
+  stopCamera();
+  if (!navigator.mediaDevices?.getUserMedia)
+    throw new Error('请使用可信 HTTPS 网页地址访问，再打开摄像头。');
+  stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});
+  video.srcObject = stream;
+  await video.play();
+}
+async function openFace() {
+  $('retry-camera').hidden = true;
+  $('identify').disabled = true;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode:'user'}});
-    video.srcObject = stream;
-    video.hidden = false;
-    faceClose.hidden = false;
-    faceMatch.hidden = false;
-  } catch {
-    faceFile.click();
-  } finally {
-    faceOpen.disabled = false;
+    await camera($('face-video'), 'user');
+    $('face-status').textContent = '请将人脸放入圆框';
+    $('identify').disabled = false;
+  } catch (error) {
+    stopCamera();
+    $('face-status').textContent = error.name === 'Error' ? error.message : '无法打开摄像头，请检查浏览器权限。';
+    $('retry-camera').hidden = false;
   }
+}
+function snapshot(video, square = false) {
+  if (!video.videoWidth || !video.videoHeight) throw new Error('摄像头画面尚未就绪。');
+  const width = square ? Math.min(video.videoWidth, video.videoHeight) : video.videoWidth;
+  const height = square ? width : video.videoHeight;
+  const scale = Math.min(1, 960 / Math.max(width,height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width*scale);
+  canvas.height = Math.round(height*scale);
+  canvas.getContext('2d').drawImage(video,(video.videoWidth-width)/2,(video.videoHeight-height)/2,
+    width,height,0,0,canvas.width,canvas.height);
+  return new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',.86));
+}
+function money(cents) { return '¥' + (cents / 100).toFixed(2); }
+function updateTotal() {
+  let total = prices.card;
+  for (const item of form.querySelectorAll('[data-key]:checked')) total += prices[item.dataset.key];
+  $('total').value = money(total);
+}
+function resetProof() {
+  proof = null;
+  if (proofUrl) URL.revokeObjectURL(proofUrl);
+  proofUrl = null;
+  $('proof-preview').hidden = true;
+  $('proof-preview').removeAttribute('src');
+  $('proof-video').hidden = $('proof-capture').hidden = true;
+}
+reason.onchange = () => {
+  stopCamera();
+  resetProof();
+  const boarding = reason.value === '更改住宿/走读';
+  const changeClass = reason.value === '更换班级';
+  $('boarding-row').hidden = !boarding;
+  $('class-row').hidden = !changeClass;
+  form.elements.boarding.required = boarding;
+  form.elements.newClass.required = changeClass;
+  $('proof-row').hidden = !(boarding || changeClass);
 };
-faceFile.onchange = () => {
-  const file = faceFile.files[0];
-  if (!file) return;
-  clearCamera();
-  photoUrl = URL.createObjectURL(file);
-  preview.src = photoUrl;
-  preview.hidden = false;
-  faceMatch.hidden = false;
-  faceClose.hidden = false;
-};
-faceMatch.onclick = async () => {
-  if (matching) return;
-  const source = stream ? video : preview;
-  const width = stream ? video.videoWidth : preview.naturalWidth;
-  const height = stream ? video.videoHeight : preview.naturalHeight;
-  if (!width || !height) { faceStatus.textContent = '画面尚未就绪，请稍后重试。'; return; }
-  matching = true;
-  faceOpen.disabled = faceMatch.disabled = faceClose.disabled = button.disabled = true;
-  faceStatus.textContent = '正在识别…';
+form.addEventListener('change', event => { if (event.target.dataset.key) updateTotal(); });
+$('retry-camera').onclick = openFace;
+$('identify').onclick = async () => {
+  $('identify').disabled = true;
+  $('face-status').textContent = '正在识别…';
   try {
-    const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 960 / Math.max(width, height));
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-    clearCamera();
-    const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .9));
-    if (!image || image.size > 512 * 1024) throw new Error();
-    const response = await fetch('/face-match', {
-      method: 'POST', headers: {'Content-Type':'image/jpeg','X-Badge-Registration':'1'}, body: image
-    });
-    const match = await response.json();
-    if (response.ok) {
-      for (const name of ['name', 'className', 'department'])
-        form.elements.namedItem(name).value = match[name] || '';
-      faceStatus.textContent = '已填入档案，请核对后提交。';
-    } else faceStatus.textContent = match.message;
-  } catch {
-    faceStatus.textContent = '识别未完成，请重拍或手动填写。';
-  } finally {
-    matching = false;
-    faceOpen.disabled = faceMatch.disabled = faceClose.disabled = button.disabled = false;
-  }
+    const image = await snapshot($('face-video'), true);
+    const response = await fetch('/face-match',{method:'POST',headers:{...headers,'Content-Type':'image/jpeg'},body:image});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    const priceResponse = await fetch('/prices',{cache:'no-store'});
+    if (!priceResponse.ok) throw new Error('无法读取收费标准，请重试。');
+    prices = await priceResponse.json();
+    token = result.token;
+    $('name').textContent = result.name;
+    $('class').textContent = [result.department,result.className].filter(Boolean).join(' · ');
+    for (const node of form.querySelectorAll('[data-price]')) node.textContent = money(prices[node.dataset.price]);
+    updateTotal();
+    stopCamera();
+    $('scan').hidden = true;
+    form.hidden = false;
+    reason.focus();
+  } catch (error) {
+    $('face-status').textContent = error.message || '识别失败，请重试。';
+  } finally { $('identify').disabled = false; }
 };
-form.addEventListener('submit', async event => {
+$('proof-open').onclick = async () => {
+  const requestedReason = reason.value;
+  resetProof();
+  $('proof-open').disabled = true;
+  try {
+    await camera($('proof-video'), 'environment');
+    if (reason.value !== requestedReason || $('proof-row').hidden) { stopCamera(); return; }
+    $('proof-video').hidden = $('proof-capture').hidden = false;
+  } catch { $('result').textContent = '无法打开证明摄像头，请检查权限。'; }
+  finally { $('proof-open').disabled = false; }
+};
+$('proof-capture').onclick = async () => {
+  const requestedReason = reason.value;
+  try {
+    const image = await snapshot($('proof-video'));
+    if (reason.value !== requestedReason) return;
+    if (!image || image.size > 512*1024) throw new Error();
+    proof = image;
+    proofUrl = URL.createObjectURL(proof);
+    $('proof-preview').src = proofUrl;
+    $('proof-preview').hidden = false;
+    $('proof-video').hidden = $('proof-capture').hidden = true;
+    $('result').textContent = '';
+    stopCamera();
+  } catch { $('result').textContent = '拍摄失败，请重拍证明。'; }
+};
+function encodeProof(blob) {
+  return new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+form.onsubmit = async event => {
   event.preventDefault();
-  if (button.disabled) return;
-  const data = new FormData(form);
-  const fields = Object.fromEntries(data);
-  fields.accessories = data.getAll('accessories');
-  button.disabled = true;
-  result.className = '';
-  result.textContent = '正在提交…';
+  if (!$('proof-row').hidden && !proof) { $('result').textContent = '请先拍摄证明。'; $('proof-open').focus(); return; }
+  const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  $('result').textContent = '正在提交…';
   try {
-    const response = await fetch('/registration', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-Badge-Registration': '1'},
-      body: JSON.stringify(fields)
-    });
-    const reply = await response.json();
-    result.classList.toggle('error', !response.ok);
-    result.textContent = reply.message;
-    if (response.ok) form.reset();
-  } catch {
-    result.className = 'error';
-    result.textContent = '提交未能确认，请检查与管理端的连接后重试。';
-  } finally {
-    button.disabled = false;
-  }
-});
+    const data = new FormData(form);
+    const response = await fetch('/registration',{method:'POST',headers:{...headers,'Content-Type':'application/json'},
+      body:JSON.stringify({...Object.fromEntries(data),token,accessories:data.getAll('accessories'),proof:proof?await encodeProof(proof):undefined})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    stopCamera();
+    form.hidden = true;
+    $('done').hidden = false;
+    $('done').querySelector('p').textContent = result.message;
+    $('again').focus();
+  } catch (error) {
+    $('result').textContent = error.message || '提交失败，请重试。';
+  } finally { submit.disabled = false; }
+};
+$('again').onclick = () => location.reload();
+openFace();
 </script>
 </html>

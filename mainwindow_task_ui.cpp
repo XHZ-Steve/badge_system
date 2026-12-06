@@ -69,7 +69,6 @@ void MainWindow::buildPrintTaskPage()
         m_taskStatusCombo = new QComboBox;
         m_taskStatusCombo->addItem(QStringLiteral("全部"), QString());
         m_taskStatusCombo->addItem(QStringLiteral("待打印"), QStringLiteral("待打印"));
-        m_taskStatusCombo->addItem(QStringLiteral("待付款"), QStringLiteral("待付款"));
         m_taskStatusCombo->addItem(QStringLiteral("已完成"), QStringLiteral("已完成"));
         m_taskStatusCombo->addItem(QStringLiteral("待关联"), QStringLiteral("待关联"));
         m_taskStatusCombo->addItem(QStringLiteral("审核驳回"), QStringLiteral("审核驳回"));
@@ -87,9 +86,6 @@ void MainWindow::buildPrintTaskPage()
         m_taskSearchEdit->setPlaceholderText(QStringLiteral("姓名、班级或来源登记端关键字"));
         m_taskSearchEdit->setClearButtonEnabled(true);
         filterRow->addWidget(m_taskSearchEdit, 1);
-        auto *webPayment = new QPushButton(QStringLiteral("处理网页登记付款"));
-        filterRow->addWidget(webPayment);
-        connect(webPayment, &QPushButton::clicked, this, &MainWindow::confirmWebRegistrationPayment);
         root->addLayout(filterRow);
 
         // --- 中间: 左侧任务表 + 右侧胸卡预览 ---
@@ -142,7 +138,7 @@ void MainWindow::buildPrintTaskPage()
         auto *printListLayout = new QVBoxLayout(printListPage);
         printListLayout->setContentsMargins(0, 0, 0, 0);
         printListLayout->addWidget(m_taskTable);
-        m_taskListsTabs->addTab(printListPage, QStringLiteral("打印任务列表"));
+        m_taskListsTabs->addTab(printListPage, QStringLiteral("待制作列表"));
 
         auto *changePage = new QWidget;
         auto *changeLayout = new QVBoxLayout(changePage);
@@ -188,6 +184,27 @@ void MainWindow::buildPrintTaskPage()
         m_changeRequestBadge->hide();
         m_taskListsTabs->tabBar()->setTabButton(
             changeTabIndex, QTabBar::RightSide, m_changeRequestBadge);
+        auto *paymentPage = new QWidget;
+        auto *paymentLayout = new QVBoxLayout(paymentPage);
+        m_pendingPaymentTable = new QTableWidget(0, 7);
+        m_pendingPaymentTable->setHorizontalHeaderLabels({QStringLiteral("姓名"), QStringLiteral("班级"),
+            QStringLiteral("原因"), QStringLiteral("配件"), QStringLiteral("应收"),
+            QStringLiteral("提交时间"), QStringLiteral("证明")});
+        m_pendingPaymentTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        m_pendingPaymentTable->setSelectionMode(QAbstractItemView::SingleSelection);
+        m_pendingPaymentTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        m_pendingPaymentTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        paymentLayout->addWidget(m_pendingPaymentTable);
+        auto *webPayment = new QPushButton(QStringLiteral("确认付款"));
+        paymentLayout->addWidget(webPayment, 0, Qt::AlignRight);
+        connect(webPayment, &QPushButton::clicked, this, &MainWindow::confirmWebRegistrationPayment);
+        connect(m_pendingPaymentTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
+            if (column == 6) {
+                if (const auto *item = m_pendingPaymentTable->item(row, column))
+                    locateProofImage(item->data(Qt::UserRole).toString());
+            } else confirmWebRegistrationPayment();
+        });
+        m_taskListsTabs->addTab(paymentPage, QStringLiteral("待付款列表"));
         midSplit->addWidget(m_taskListsTabs);
 
         // 右侧胸卡预览 (使用与胸卡制作页相同的版面方案 m_maker)

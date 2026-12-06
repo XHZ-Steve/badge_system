@@ -2,6 +2,16 @@
 #include "faceruntime.h"
 
 #include <QFile>
+#include <QBuffer>
+#include <QDateTime>
+#include <QDir>
+#include <QImageReader>
+#include <QMessageAuthenticationCode>
+#include <QSaveFile>
+#include <QSslCertificate>
+#include <QSslKey>
+#include <QSslServer>
+#include <QUuid>
 #include <QHttpServer>
 #include <QHttpServerConfiguration>
 #include <QHttpServerRequest>
@@ -31,6 +41,11 @@ QHttpServerResponse reply(const QString &message, Code code = Code::Ok)
 {
     return QHttpServerResponse(QJsonObject{{QStringLiteral("message"), message}}, code);
 }
+
+QByteArray sign(const QByteArray &payload, const QByteArray &secret)
+{
+    return QMessageAuthenticationCode::hash(payload, secret, QCryptographicHash::Sha256).toHex();
+}
 }
 
 void MainWindow::updateWebRegistration()
@@ -46,7 +61,25 @@ void MainWindow::updateWebRegistration()
     }
     if (m_webRegistration) return;
     auto *server = new QHttpServer(this);
-    auto *listener = new QTcpServer(server);
+    QTcpServer *listener = new QTcpServer(server);
+    const QDir tlsDir(QDir(m_databaseDir).filePath(QStringLiteral("web-tls")));
+    const auto certificates = QSslCertificate::fromPath(tlsDir.filePath(QStringLiteral("certificate.pem")));
+    QFile keyFile(tlsDir.filePath(QStringLiteral("key.pem")));
+    bool secure = false;
+    if (!certificates.isEmpty() && keyFile.open(QIODevice::ReadOnly)) {
+        const QSslKey key(&keyFile, QSsl::Rsa);
+        if (!key.isNull()) {
+            auto *tls = new QSslServer(server);
+            auto configuration = QSslConfiguration::defaultConfiguration();
+            configuration.setLocalCertificateChain(certificates);
+            configuration.setPrivateKey(key);
+            configuration.setProtocol(QSsl::TlsV1_2OrLater);
+            tls->setSslConfiguration(configuration);
+            delete listener;
+            listener = tls;
+            secure = true;
+        }
+    }
     QList<std::pair<QHostAddress, int>> subnets{{QHostAddress::LocalHost, 32}};
     QStringList addresses{QStringLiteral("127.0.0.1")};
     QStringList links;
@@ -62,7 +95,7 @@ void MainWindow::updateWebRegistration()
     }
     QHttpServerConfiguration config;
     config.setWhitelist(subnets);
-    config.setMaximumBodySize(maxFacePhoto);
+    config.setMaximumBodySize(740 * 1024);
     config.setRateLimitPerSecond(5);
     server->setConfiguration(config);
     auto allowedHost = [addresses](const QHttpServerRequest &req) {
@@ -76,10 +109,19 @@ void MainWindow::updateWebRegistration()
         return QHttpServerResponse("text/html; charset=utf-8", html.readAll());
     });
     const auto faceSlots = std::make_shared<QSemaphore>(1);
+    const QByteArray secret = QUuid::createUuid().toRfc4122() + QUuid::createUuid().toRfc4122();
+    server->route("/prices", QHttpServerRequest::Method::Get, [this, allowedHost](const QHttpServerRequest &req) {
+        if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
+        return QHttpServerResponse(QJsonObject{{QStringLiteral("card"), m_cardPriceCents},
+            {QStringLiteral("shell"), m_shellPriceCents}, {QStringLiteral("rope"), m_ropePriceCents},
+            {QStringLiteral("photo"), m_photoPriceCents}});
+    });
     server->route("/face-match", QHttpServerRequest::Method::Post,
-                  [this, allowedHost, faceSlots](const QHttpServerRequest &req) -> QFuture<QHttpServerResponse> {
+                  [this, allowedHost, faceSlots, secret, secure](const QHttpServerRequest &req) -> QFuture<QHttpServerResponse> {
         if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
             return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请求来源无效"), Code::Forbidden));
+        if (!secure && !req.remoteAddress().isLoopback())
+            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请使用 HTTPS 登记地址"), Code::Forbidden));
         const QByteArray image = req.body();
         if (image.size() < 3 || image.size() > maxFacePhoto
             || req.value("Content-Type") != "image/jpeg" || !image.startsWith("\xff\xd8\xff"))
@@ -90,7 +132,7 @@ void MainWindow::updateWebRegistration()
         if (!faceSlots->tryAcquire())
             return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端正在识别，请稍后再试"), Code::ServiceUnavailable));
         const auto database = m_dbPath;
-        return QtConcurrent::run([runtime, database, image, faceSlots] {
+        return QtConcurrent::run([runtime, database, image, faceSlots, secret] {
             const QSemaphoreReleaser release(*faceSlots);
             QProcess process;
             process.start(runtime.python, runtime.arguments(database, QStringLiteral("web")));
@@ -107,35 +149,36 @@ void MainWindow::updateWebRegistration()
             const auto student = result.value(QStringLiteral("student")).toObject();
             if (student.value(QStringLiteral("id")).toInt() <= 0)
                 return reply(result.value(QStringLiteral("error")).toString(QStringLiteral("未能识别人脸")), Code::BadRequest);
+            const QByteArray identity = QByteArray::number(student.value(QStringLiteral("id")).toInt())
+                + ':' + QByteArray::number(QDateTime::currentSecsSinceEpoch() + 600);
+            const QByteArray token = identity + ':' + sign(identity + database.toUtf8(), secret);
             return QHttpServerResponse(QJsonObject{
                 {QStringLiteral("name"), student.value(QStringLiteral("name"))},
                 {QStringLiteral("className"), student.value(QStringLiteral("class_name"))},
-                {QStringLiteral("department"), student.value(QStringLiteral("department"))}
+                {QStringLiteral("department"), student.value(QStringLiteral("department"))},
+                {QStringLiteral("token"), QString::fromLatin1(token)}
             });
         });
     });
     server->route("/registration", QHttpServerRequest::Method::Post,
-                  [this, allowedHost](const QHttpServerRequest &req) {
+                  [this, allowedHost, secret, secure](const QHttpServerRequest &req) {
         if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
             return reply(QStringLiteral("请求来源无效"), Code::Forbidden);
-        if (req.body().size() > 4096)
-            return reply(QStringLiteral("登记内容过长"), Code::BadRequest);
+        if (!secure && !req.remoteAddress().isLoopback())
+            return reply(QStringLiteral("请使用 HTTPS 登记地址"), Code::Forbidden);
         const auto fields = QJsonDocument::fromJson(req.body()).object();
-        const auto name = fields.value(QStringLiteral("name")).toString().trimmed();
-        const auto className = fields.value(QStringLiteral("className")).toString().trimmed();
-        const auto department = fields.value(QStringLiteral("department")).toString().trimmed();
+        const auto token = fields.value(QStringLiteral("token")).toString().toLatin1().split(':');
+        if (token.size() != 3 || token[1].toLongLong() < QDateTime::currentSecsSinceEpoch()
+            || token[2] != sign(token[0] + ':' + token[1] + m_dbPath.toUtf8(), secret))
+            return reply(QStringLiteral("识别已过期，请重新识别人脸"), Code::BadRequest);
+        const auto student = m_db.get(token[0].toInt());
+        if (student.id <= 0) return reply(QStringLiteral("人员档案已不存在"), Code::BadRequest);
         const auto note = fields.value(QStringLiteral("note")).toString().trimmed();
-        if (name.isEmpty() || name.size() > 60 || className.isEmpty() || className.size() > 80
-            || department.size() > 80 || note.size() > 200)
-            return reply(QStringLiteral("请检查姓名、班级和备注"), Code::BadRequest);
-        QVector<Student> candidates;
-        for (const auto &student : m_db.findStudentsByName(name)) {
-            if (student.className == className && (department.isEmpty() || department == student.department))
-                candidates.append(student);
-        }
-        if (candidates.size() != 1)
-            return reply(QStringLiteral("无法确认唯一档案，请核对姓名、班级和专业部"), Code::BadRequest);
-        const auto &student = candidates.first();
+        const auto reason = fields.value(QStringLiteral("reason")).toString();
+        const bool boardingChange = reason == QStringLiteral("更改住宿/走读");
+        const bool classChange = reason == QStringLiteral("更换班级");
+        if (note.size() > 200 || (!boardingChange && !classChange && reason != QStringLiteral("损坏或丢失")))
+            return reply(QStringLiteral("请检查登记原因和备注"), Code::BadRequest);
         for (const auto &task : m_db.printTasks(pendingPayment)) {
             if (task.studentId == student.id && task.source == webSource)
                 return reply(QStringLiteral("已有待付款登记，请到管理端确认。"));
@@ -153,13 +196,53 @@ void MainWindow::updateWebRegistration()
             if (fields.value(QStringLiteral("accessories")).toArray().contains(option))
                 task.accessories.append(option);
         task.amountCents = paymentAmountCents(task.accessories);
-        task.reason = QStringLiteral("损坏或丢失");
+        task.reason = reason;
+        if (boardingChange) {
+            task.boarding = fields.value(QStringLiteral("boarding")).toString();
+            if (task.boarding == student.boarding || (task.boarding != QStringLiteral("走读")
+                && task.boarding != QStringLiteral("住宿")))
+                return reply(QStringLiteral("请选择变更后的住宿类型"), Code::BadRequest);
+        }
+        if (classChange) {
+            task.className = fields.value(QStringLiteral("newClass")).toString().trimmed();
+            if (task.className == student.className || !m_db.distinctClasses().contains(task.className))
+                return reply(QStringLiteral("请输入人员库中已有的新班级"), Code::BadRequest);
+            const auto departments = m_db.distinctDepartments();
+            QStringList matches;
+            for (const auto &department : departments)
+                if (m_db.distinctClasses(department).contains(task.className)) matches.append(department);
+            if (matches.size() == 1) task.department = matches.first();
+            else if (!matches.contains(student.department))
+                return reply(QStringLiteral("新班级对应多个专业部，请到管理端登记"), Code::BadRequest);
+        }
+        if (boardingChange || classChange) {
+            const auto proof = QByteArray::fromBase64Encoding(
+                fields.value(QStringLiteral("proof")).toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            if (!proof || proof.decoded.size() > maxFacePhoto)
+                return reply(QStringLiteral("请拍摄有效的证明照片"), Code::BadRequest);
+            QBuffer input;
+            input.setData(proof.decoded);
+            input.open(QIODevice::ReadOnly);
+            QImageReader reader(&input, "jpeg");
+            const auto size = reader.size();
+            if (!size.isValid() || size.width() > 1600 || size.height() > 1600 || reader.read().isNull())
+                return reply(QStringLiteral("请拍摄有效的证明照片"), Code::BadRequest);
+            QDir dir(m_databaseDir);
+            if (!dir.mkpath(QStringLiteral(".proofs")))
+                return reply(QStringLiteral("无法创建证明目录"), Code::InternalServerError);
+            task.proofPath = dir.filePath(QStringLiteral(".proofs/%1.jpg").arg(task.taskKey));
+            QSaveFile file(task.proofPath);
+            if (!file.open(QIODevice::WriteOnly) || file.write(proof.decoded) != proof.decoded.size() || !file.commit())
+                return reply(QStringLiteral("证明保存失败"), Code::InternalServerError);
+        }
         task.remark = note;
         task.status = pendingPayment;
         task.source = webSource;
         task.submittedAt = TaskProto::nowString();
-        if (!m_db.upsertPrintTask(task))
+        if (!m_db.upsertPrintTask(task)) {
+            if (!task.proofPath.isEmpty()) QFile::remove(task.proofPath);
             return reply(QStringLiteral("登记保存失败，请稍后重试"), Code::InternalServerError);
+        }
         refreshPrintTasks();
         logOperation(webSource, task.name);
         return reply(QStringLiteral("登记已提交，请到管理端确认付款。"), Code::Created);
@@ -170,7 +253,7 @@ void MainWindow::updateWebRegistration()
     } else {
         m_webRegistration = server;
         for (const auto &address : addresses) {
-            const auto url = QStringLiteral("http://%1:%2/").arg(address).arg(webPort);
+            const auto url = QStringLiteral("%1://%2:%3/").arg(secure ? QStringLiteral("https") : QStringLiteral("http"), address).arg(webPort);
             links.append(QStringLiteral("<a href=\"%1\">%1</a>").arg(url));
         }
         m_webRegistrationLink->setText(QStringLiteral("网页登记　%1").arg(links.join(QStringLiteral("　"))));
@@ -180,8 +263,8 @@ void MainWindow::updateWebRegistration()
 
 void MainWindow::confirmWebRegistrationPayment()
 {
-    if (m_role != 0 || !m_taskTable) return;
-    const auto *item = m_taskTable->item(m_taskTable->currentRow(), 1);
+    if (m_role != 0 || !m_pendingPaymentTable) return;
+    const auto *item = m_pendingPaymentTable->item(m_pendingPaymentTable->currentRow(), 0);
     if (!item) return;
     auto task = m_db.printTask(item->data(Qt::UserRole).toString());
     if (task.status != pendingPayment || task.source != webSource) {
@@ -195,9 +278,14 @@ void MainWindow::confirmWebRegistrationPayment()
         QMessageBox::warning(this, webSource, QStringLiteral("人员档案已不存在，请核对登记记录。"));
         return;
     }
+    const bool change = task.reason == QStringLiteral("更改住宿/走读") || task.reason == QStringLiteral("更换班级");
+    if (change && !QFile::exists(task.proofPath)) {
+        QMessageBox::warning(this, webSource, QStringLiteral("证明照片缺失，请核对后重新登记。"));
+        return;
+    }
     QSqlQuery update(m_db.database());
     update.prepare(QStringLiteral("UPDATE print_tasks SET paid=1, status=? WHERE task_key=? AND status=? AND source=?"));
-    update.addBindValue(QStringLiteral("待打印"));
+    update.addBindValue(change ? QStringLiteral("待审核") : QStringLiteral("待打印"));
     update.addBindValue(task.taskKey);
     update.addBindValue(pendingPayment);
     update.addBindValue(webSource);
@@ -207,4 +295,26 @@ void MainWindow::confirmWebRegistrationPayment()
     }
     logOperation(QStringLiteral("确认网页登记付款"), task.name);
     refreshPrintTasks();
+}
+
+void MainWindow::refreshPendingPayments()
+{
+    if (!m_pendingPaymentTable) return;
+    const auto *current = m_pendingPaymentTable->item(m_pendingPaymentTable->currentRow(), 0);
+    const QString selected = current ? current->data(Qt::UserRole).toString() : QString();
+    const auto tasks = m_db.printTasks(pendingPayment);
+    m_pendingPaymentTable->setRowCount(tasks.size());
+    for (int row = 0; row < tasks.size(); ++row) {
+        const auto &task = tasks[row];
+        const QStringList cells{task.name, task.className, task.reason, task.accessories.join(QStringLiteral("、")),
+            QStringLiteral("¥%1").arg(task.amountCents / 100.0, 0, 'f', 2), task.submittedAt,
+            task.proofPath.isEmpty() ? QString() : QStringLiteral("查看证明")};
+        for (int column = 0; column < cells.size(); ++column) {
+            auto *item = new QTableWidgetItem(cells[column]);
+            if (column == 0) item->setData(Qt::UserRole, task.taskKey);
+            if (column == 6) item->setData(Qt::UserRole, task.proofPath);
+            m_pendingPaymentTable->setItem(row, column, item);
+        }
+        if (task.taskKey == selected) m_pendingPaymentTable->selectRow(row);
+    }
 }
