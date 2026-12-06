@@ -24,6 +24,8 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 static void setSpin(QSpinBox *s, int v, int min, int max)
 {
     s->setRange(min, max);
@@ -160,7 +162,13 @@ void MainWindow::buildBadgePage()
         auto *grpL = new QVBoxLayout(grp);
 
         auto *layoutGrp = new QGroupBox(QStringLiteral("版面设置"));
-        auto *ll = new QGridLayout(layoutGrp);
+        auto *layoutSettings = new QVBoxLayout(layoutGrp);
+        auto *fields = new QGridLayout;
+        fields->setHorizontalSpacing(10);
+        fields->setVerticalSpacing(6);
+        fields->setColumnStretch(1, 1);
+        fields->setColumnStretch(3, 1);
+        layoutSettings->addLayout(fields);
         m_photoXEdit = makeSpin(268, 0, 2000); m_photoYEdit = makeSpin(80, 0, 2000);
         m_photoWEdit = makeSpin(300, 50, 2000); m_photoHEdit = makeSpin(400, 50, 2000);
         m_deptXEdit = makeSpin(295, 0, 2000); m_deptYEdit = makeSpin(965, 0, 2000);
@@ -168,48 +176,71 @@ void MainWindow::buildBadgePage()
         m_nameXEdit = makeSpin(280, 0, 2000); m_nameYEdit = makeSpin(1052, 0, 2000);
         m_nameSizeEdit = makeSpin(40, 10, 200); m_deptSizeEdit = makeSpin(32, 10, 200);
         m_classSizeEdit = makeSpin(32, 10, 200);
-        int r = 0;
-        ll->addWidget(new QLabel(QStringLiteral("照片X:")), r, 0); ll->addWidget(m_photoXEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("照片Y:")), r, 2); ll->addWidget(m_photoYEdit, r, 3); r++;
-        ll->addWidget(new QLabel(QStringLiteral("照片宽:")), r, 0); ll->addWidget(m_photoWEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("照片高:")), r, 2); ll->addWidget(m_photoHEdit, r, 3); r++;
-        ll->addWidget(new QLabel(QStringLiteral("专业部X:")), r, 0); ll->addWidget(m_deptXEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("专业部Y:")), r, 2); ll->addWidget(m_deptYEdit, r, 3); r++;
-        ll->addWidget(new QLabel(QStringLiteral("班级X:")), r, 0); ll->addWidget(m_classXEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("班级Y:")), r, 2); ll->addWidget(m_classYEdit, r, 3); r++;
-        ll->addWidget(new QLabel(QStringLiteral("姓名X:")), r, 0); ll->addWidget(m_nameXEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("姓名Y:")), r, 2); ll->addWidget(m_nameYEdit, r, 3); r++;
-        ll->addWidget(new QLabel(QStringLiteral("姓名字号:")), r, 0); ll->addWidget(m_nameSizeEdit, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("专业部字号:")), r, 2); ll->addWidget(m_deptSizeEdit, r, 3); r++;
-
-        // 版面方案: 保存/加载/删除
-        m_layoutPresetCombo = new QComboBox;
-        m_layoutPresetCombo->setMinimumWidth(140);
-        auto *savePresetBtn = new QPushButton(QStringLiteral("保存方案"));
-        auto *loadPresetBtn = new QPushButton(QStringLiteral("加载"));
-        auto *delPresetBtn = new QPushButton(QStringLiteral("删除"));
-        auto *exportPresetCodeBtn = new QPushButton(QStringLiteral("导出码"));
-        auto *importPresetCodeBtn = new QPushButton(QStringLiteral("导入码"));
-        ll->addWidget(new QLabel(QStringLiteral("版面方案:")), r, 0);
-        ll->addWidget(m_layoutPresetCombo, r, 1);
-        ll->addWidget(savePresetBtn, r, 2);
-        ll->addWidget(loadPresetBtn, r, 3); r++;
-        ll->addWidget(delPresetBtn, r, 1);
-        ll->addWidget(exportPresetCodeBtn, r, 2);
-        ll->addWidget(importPresetCodeBtn, r, 3); r++;
-
-        // 版面预览背景: 走读/住宿/自适应(默认, 按学生走读住宿自动切换)
         m_bgModeCombo = new QComboBox;
         m_bgModeCombo->addItem(QStringLiteral("自适应"), 0);
         m_bgModeCombo->addItem(QStringLiteral("走读"), 2);
         m_bgModeCombo->addItem(QStringLiteral("住宿"), 3);
         m_bgModeCombo->setCurrentIndex(0);
         m_maker.setBgMode(0); // 初始化同步, 确保预览立即按学生类型加载背景
-        ll->addWidget(new QLabel(QStringLiteral("版面预览背景:")), r, 0);
-        ll->addWidget(m_bgModeCombo, r, 1);
-        ll->addWidget(new QLabel(QStringLiteral("班级字号:")), r, 0); ll->addWidget(m_classSizeEdit, r, 1); r++;
+
+        m_layoutPresetCombo = new QComboBox;
+        m_layoutPresetCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_layoutPresetCombo->setMinimumContentsLength(8);
+        for (auto *combo : {m_bgModeCombo, m_layoutPresetCombo}) {
+            combo->setStyleSheet(QStringLiteral(
+                "QComboBox { background: palette(base); color: palette(text);"
+                " border: 1px solid palette(mid); border-radius: 3px; padding: 0 5px; }"
+                "QComboBox:focus { border-color: palette(highlight); }"));
+        }
+        const int fieldHeight = std::max({m_photoXEdit->sizeHint().height(),
+                                          m_bgModeCombo->sizeHint().height(),
+                                          m_layoutPresetCombo->sizeHint().height()});
+        auto addField = [fieldHeight](QGridLayout *grid, int row, int column,
+                                      const QString &title, QWidget *field, int span = 1) {
+            auto *label = new QLabel(title);
+            label->setBuddy(field);
+            field->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+            field->setMinimumHeight(fieldHeight);
+            grid->addWidget(label, row, column);
+            grid->addWidget(field, row, column + 1, 1, span);
+        };
+        addField(fields, 0, 0, QStringLiteral("照片 X"), m_photoXEdit);
+        addField(fields, 0, 2, QStringLiteral("照片 Y"), m_photoYEdit);
+        addField(fields, 1, 0, QStringLiteral("照片宽"), m_photoWEdit);
+        addField(fields, 1, 2, QStringLiteral("照片高"), m_photoHEdit);
+        addField(fields, 2, 0, QStringLiteral("专业部 X"), m_deptXEdit);
+        addField(fields, 2, 2, QStringLiteral("专业部 Y"), m_deptYEdit);
+        addField(fields, 3, 0, QStringLiteral("班级 X"), m_classXEdit);
+        addField(fields, 3, 2, QStringLiteral("班级 Y"), m_classYEdit);
+        addField(fields, 4, 0, QStringLiteral("姓名 X"), m_nameXEdit);
+        addField(fields, 4, 2, QStringLiteral("姓名 Y"), m_nameYEdit);
+        addField(fields, 5, 0, QStringLiteral("姓名字号"), m_nameSizeEdit);
+        addField(fields, 5, 2, QStringLiteral("专业部字号"), m_deptSizeEdit);
+        addField(fields, 6, 0, QStringLiteral("班级字号"), m_classSizeEdit);
+        addField(fields, 6, 2, QStringLiteral("预览背景"), m_bgModeCombo);
+
+        auto *savePresetBtn = new QPushButton(QStringLiteral("保存方案"));
+        auto *loadPresetBtn = new QPushButton(QStringLiteral("加载"));
+        auto *delPresetBtn = new QPushButton(QStringLiteral("删除"));
+        auto *exportPresetCodeBtn = new QPushButton(QStringLiteral("导出码"));
+        auto *importPresetCodeBtn = new QPushButton(QStringLiteral("导入码"));
         auto *resetBgTransformBtn = new QPushButton(QStringLiteral("重置背景区域"));
-        ll->addWidget(resetBgTransformBtn, r, 2, 1, 2); r++;
+
+        auto *presets = new QGridLayout;
+        presets->setHorizontalSpacing(10);
+        presets->setVerticalSpacing(6);
+        presets->setColumnMinimumWidth(0, fields->itemAtPosition(5, 0)->sizeHint().width());
+        presets->setColumnStretch(1, 1);
+        presets->setColumnStretch(2, 1);
+        addField(presets, 0, 0, QStringLiteral("版面方案"), m_layoutPresetCombo, 2);
+        presets->addWidget(savePresetBtn, 0, 3);
+        presets->addWidget(loadPresetBtn, 0, 4);
+        auto *actions = new QHBoxLayout;
+        actions->setSpacing(presets->horizontalSpacing());
+        for (auto *button : {delPresetBtn, exportPresetCodeBtn, importPresetCodeBtn, resetBgTransformBtn})
+            actions->addWidget(button, 1);
+        presets->addLayout(actions, 1, 1, 1, 4);
+        layoutSettings->addLayout(presets);
 
         grpL->addWidget(layoutGrp);
 
