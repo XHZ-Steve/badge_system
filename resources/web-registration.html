@@ -21,6 +21,7 @@ fieldset{border:0;padding:0;margin:16px 0}legend{font-weight:700;margin-bottom:7
 <h1>胸卡登记</h1>
 <div class="lens"><video id="face-video" autoplay muted playsinline aria-label="人脸摄像头画面"></video></div>
 <p id="face-status" class="status" role="status">请将人脸放入圆框</p>
+<p id="face-tips" class="status" hidden>拨开遮住眼睛的头发。眼镜反光时，面向柔和光线，或在方便时暂时摘下眼镜。</p>
 <button id="identify" disabled>识别人脸</button>
 <button id="retry-camera" class="secondary" hidden>打开摄像头</button>
 </section>
@@ -70,6 +71,7 @@ async function camera(video, facing) {
   await video.play();
 }
 async function openFace() {
+  $('face-tips').hidden = true;
   $('retry-camera').hidden = true;
   $('identify').disabled = true;
   try {
@@ -147,7 +149,12 @@ $('identify').onclick = async () => {
   $('face-status').textContent = '正在识别…';
   try {
     let result = await matchCamera(false);
-    if (!result.ok && result.retry) result = await matchCamera(true);
+    if (!result.ok && result.retry) {
+      $('face-tips').hidden = false;
+      $('face-status').textContent = '请先让双眼清晰可见，准备重新识别';
+      await pause(2500);
+      result = await matchCamera(true);
+    }
     if (!result.ok) throw new Error(result.message);
     const [priceResponse, classResponse] = await Promise.all([
       fetch('/prices',{cache:'no-store'}), fetch('/classes',{cache:'no-store'})

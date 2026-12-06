@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert burst(query, blank, camera_frame)["student"]["id"] == 1
     assert burst(query, blank, blank)["retry"]
     assert burst(query, blank, camera_frame, blank, query)["student"]["id"] == 1
+    dark = cv2.imencode(".jpg", (image * 0.12).astype(np.uint8))[1].tobytes()
+    assert burst(query, dark, dark)["retry"]
+    assert burst(query, dark, camera_frame, dark, query)["student"]["id"] == 1
     assert burst(query, blank, query, blank, blank)["retry"]
     assert cache.stat().st_mtime_ns == timestamp
     with closing(sqlite3.connect(database)) as db, db:

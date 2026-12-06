@@ -47,7 +47,7 @@ class Encoder:
             "onnx", np.frombuffer(recognizer_data, np.uint8), empty
         )
 
-    def detect(self, data):
+    def detect(self, data, *, recover_low_light=False):
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise FaceError("无法读取照片")
@@ -57,6 +57,13 @@ class Encoder:
             image = cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))))
         self.detector.setInputSize((image.shape[1], image.shape[0]))
         _, faces = self.detector.detect(image)
+        if recover_low_light and faces is None:
+            height, width = image.shape[:2]
+            center = image[height // 4:height - height // 4, width // 4:width - width // 4]
+            if center.size and cv2.cvtColor(center, cv2.COLOR_BGR2GRAY).mean() < 65:
+                # Brighten shadow detail for detection. Extract features from the original frame.
+                lookup = np.rint(255 * (np.arange(256) / 255) ** 0.65).astype(np.uint8)
+                _, faces = self.detector.detect(cv2.LUT(image, lookup))
         return image, faces
 
     def encode(self, data):
@@ -189,8 +196,9 @@ def burst_match(frames, encoder, candidates):
     students, vectors = zip(*candidates)
     gallery = np.asarray(vectors, dtype=np.float32)
     features = []
+    guided = len(frames) == 5
     for frame in frames:
-        image, faces = encoder.detect(base64.b64decode(frame, validate=True))
+        image, faces = encoder.detect(base64.b64decode(frame, validate=True), recover_low_light=guided)
         if faces is None:
             continue
         if len(faces) != 1:
@@ -199,7 +207,6 @@ def burst_match(frames, encoder, candidates):
             features.append(encoder.feature(image, faces[0]))
         except FaceError:
             continue
-    guided = len(frames) == 5
     if len(features) < (3 if guided else 2):
         raise RetryFace("请靠近摄像头，保持正脸后重试")
     similarities = np.asarray(features, dtype=np.float32) @ gallery.T
