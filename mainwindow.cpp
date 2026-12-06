@@ -2196,6 +2196,7 @@ QString MainWindow::localIpSummary() const
 
 void MainWindow::updateListenUi()
 {
+    updateWebRegistration();
     if (!m_listenBtn) return;
     bool on = m_netServer && m_netServer->isListening();
     m_listenBtn->setText(on ? QStringLiteral("停止监听") : QStringLiteral("开始监听"));

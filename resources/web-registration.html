@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>胸卡补办登记</title>
+<style>
+:root{color-scheme:light;font-family:"Microsoft YaHei",system-ui,sans-serif;color:#142b25;background:#f0f4f1}
+*{box-sizing:border-box}body{margin:0}main{width:min(100% - 32px,540px);margin:clamp(24px,7vh,72px) auto}
+header{border-bottom:3px solid #136849;margin-bottom:24px;padding-bottom:15px}h1{margin:0;font-size:clamp(26px,6vw,36px)}
+form{background:white;border:1px solid #cfdbd3;border-radius:14px;padding:clamp(16px,5vw,28px)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:block;font-weight:600;margin-bottom:14px}
+input:not([type=checkbox]),textarea{margin-top:6px;width:100%;font:inherit;padding:10px 12px;min-height:46px;border:1px solid #8da398;border-radius:8px}
+textarea{resize:vertical;min-height:74px}fieldset{border:0;padding:0;margin:0 0 14px}legend{font-weight:600;margin-bottom:8px}
+.options{display:flex;flex-wrap:wrap;gap:8px}.options label{display:flex;align-items:center;gap:5px;border:1px solid #b9c9bf;border-radius:8px;min-height:44px;padding:0 9px;margin:0;font-weight:400}
+input[type=checkbox]{accent-color:#136849}button{width:100%;min-height:48px;border:none;border-radius:8px;background:#136849;color:white;font:inherit;font-weight:700;transition:background-color .15s}button:hover{background:#0b5238}button:disabled{opacity:.65}
+:focus-visible{outline:3px solid #147e58;outline-offset:3px}#result{margin:12px 0 0;color:#31584a;line-height:1.5}#result:empty{display:none}#result.error{color:#9e2e28}
+@media(max-width:360px){.row{grid-template-columns:1fr}}@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+<main>
+<header><h1>胸卡补办登记</h1></header>
+<form id="registration">
+  <div class="row">
+    <label>姓名<input name="name" required maxlength="60" autocomplete="name"></label>
+    <label>班级<input name="className" required maxlength="80"></label>
+  </div>
+  <label>专业部（选填）<input name="department" maxlength="80"></label>
+  <fieldset><legend>配件</legend><div class="options">
+    <label><input type="checkbox" checked disabled>卡片</label>
+    <label><input type="checkbox" name="accessories" value="卡壳">卡壳</label>
+    <label><input type="checkbox" name="accessories" value="挂绳">挂绳</label>
+    <label><input type="checkbox" name="accessories" value="打印照片">打印照片</label>
+  </div></fieldset>
+  <label>备注（选填）<textarea name="note" maxlength="200"></textarea></label>
+  <button type="submit">提交补办登记</button>
+  <p id="result" role="status" aria-live="polite"></p>
+</form>
+</main>
+<script>
+const form = document.querySelector('#registration');
+const button = form.querySelector('button');
+const result = document.querySelector('#result');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (button.disabled) return;
+  const data = new FormData(form);
+  const fields = Object.fromEntries(data);
+  fields.accessories = data.getAll('accessories');
+  button.disabled = true;
+  result.className = '';
+  result.textContent = '正在提交…';
+  try {
+    const response = await fetch('/registration', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Badge-Registration': '1'},
+      body: JSON.stringify(fields)
+    });
+    const reply = await response.json();
+    result.classList.toggle('error', !response.ok);
+    result.textContent = reply.message;
+    if (response.ok) form.reset();
+  } catch {
+    result.className = 'error';
+    result.textContent = '提交未能确认，请检查与管理端的连接后重试。';
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</html>

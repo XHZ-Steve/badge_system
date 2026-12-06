@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>resources/layers.json</file>
+        <file>resources/web-registration.html</file>
         <file>resources/payment_qr.png</file>
         <file>resources/app-icon/badge-system-icon.png</file>
     </qresource>

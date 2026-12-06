@@ -44,6 +44,10 @@ void MainWindow::buildPrintTaskPage()
         m_slaveList->setFixedSize(240, 56);
         connL->addWidget(m_slaveList);
         root->addWidget(connGrp);
+        m_webRegistrationLink = new QLabel;
+        m_webRegistrationLink->setOpenExternalLinks(true);
+        m_webRegistrationLink->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        root->addWidget(m_webRegistrationLink);
 
         // --- 筛选行: 走读/住宿三态切换 + 状态 + 关键字 ---
         auto *filterRow = new QHBoxLayout;
@@ -65,6 +69,7 @@ void MainWindow::buildPrintTaskPage()
         m_taskStatusCombo = new QComboBox;
         m_taskStatusCombo->addItem(QStringLiteral("全部"), QString());
         m_taskStatusCombo->addItem(QStringLiteral("待打印"), QStringLiteral("待打印"));
+        m_taskStatusCombo->addItem(QStringLiteral("待付款"), QStringLiteral("待付款"));
         m_taskStatusCombo->addItem(QStringLiteral("已完成"), QStringLiteral("已完成"));
         m_taskStatusCombo->addItem(QStringLiteral("待关联"), QStringLiteral("待关联"));
         m_taskStatusCombo->addItem(QStringLiteral("审核驳回"), QStringLiteral("审核驳回"));
@@ -82,6 +87,9 @@ void MainWindow::buildPrintTaskPage()
         m_taskSearchEdit->setPlaceholderText(QStringLiteral("姓名、班级或来源登记端关键字"));
         m_taskSearchEdit->setClearButtonEnabled(true);
         filterRow->addWidget(m_taskSearchEdit, 1);
+        auto *webPayment = new QPushButton(QStringLiteral("处理网页登记付款"));
+        filterRow->addWidget(webPayment);
+        connect(webPayment, &QPushButton::clicked, this, &MainWindow::confirmWebRegistrationPayment);
         root->addLayout(filterRow);
 
         // --- 中间: 左侧任务表 + 右侧胸卡预览 ---

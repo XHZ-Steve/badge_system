@@ -20,6 +20,7 @@ class QTableWidgetItem;
 class QComboBox;
 class QLineEdit;
 class QProcess;
+class QHttpServer;
 class QPushButton;
 class QLabel;
 class QSpinBox;
@@ -211,6 +212,10 @@ private slots:
 private:
     void buildUi();
     void scheduleFaceIndex();
+    void updateWebRegistration();
+    void confirmWebRegistrationPayment();
+    QHttpServer *m_webRegistration = nullptr;
+    QLabel *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;
     bool m_faceIndexPending = false;
     void buildPersonnelPage();

@@ -24,6 +24,7 @@
 #include <QPainter>
 #include <QVBoxLayout>
 #include <QVideoSink>
+#include <QVariantAnimation>
 #include <memory>
 #include <utility>
 #include <QPushButton>
@@ -64,10 +65,34 @@ FaceRuntime faceRuntime()
 
 class FacePreview final : public QWidget {
 public:
-    explicit FacePreview(QWidget *parent) : QWidget(parent) { setMinimumSize(480, 320); }
+    explicit FacePreview(QWidget *parent) : QWidget(parent)
+    {
+        setMinimumSize(480, 320);
+        motion.setDuration(120);
+        motion.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&motion, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            shownBox = value.toRectF();
+            update();
+        });
+    }
     QImage frame;
     QJsonArray boxes;
     bool matched = false;
+    void setBoxes(const QJsonArray &value, bool animate = true)
+    {
+        motion.stop();
+        const auto box = value.size() == 1 ? value.first().toArray() : QJsonArray{};
+        if (box.size() == 4) {
+            const QRectF target(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+            if (animate && boxes.size() == 1 && shownBox.intersects(target)) {
+                motion.setStartValue(shownBox);
+                motion.setEndValue(target);
+                motion.start();
+            } else shownBox = target;
+        } else shownBox = {};
+        boxes = value;
+        update();
+    }
 
 protected:
     void paintEvent(QPaintEvent *) override
@@ -81,6 +106,13 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setClipRect(area);
         painter.setPen(QPen(matched ? QColor("#48df9a") : QColor("#62bfff"), 3));
+        if (boxes.size() == 1) {
+            painter.drawRoundedRect(QRectF(area.x() + area.width() * shownBox.x(),
+                                           area.y() + area.height() * shownBox.y(),
+                                           area.width() * shownBox.width(),
+                                           area.height() * shownBox.height()), 6, 6);
+            return;
+        }
         for (const auto &value : boxes) {
             const auto box = value.toArray();
             if (box.size() != 4) continue;
@@ -90,6 +122,9 @@ protected:
                                            area.height() * box[3].toDouble()), 6, 6);
         }
     }
+private:
+    QVariantAnimation motion;
+    QRectF shownBox;
 };
 } // namespace
 
@@ -241,6 +276,7 @@ void MainWindow::registerByFace()
         showStatus(message);
     });
     Student student;
+    QString lastIdentity;
     int streak = 0;
     bool ready = false;
     bool inFlight = false;
@@ -254,7 +290,7 @@ void MainWindow::registerByFace()
     auto clearMatch = [&] {
         student = {};
         streak = 0;
-        preview->boxes = {};
+        preview->setBoxes({});
         preview->matched = false;
         preview->update();
         use->setEnabled(false);
@@ -268,6 +304,7 @@ void MainWindow::registerByFace()
         stillImage = {};
         capturedStill = {};
         preview->frame = {};
+        lastIdentity.clear();
         camera.setCameraDevice(devices.at(index));
         showStatus(QStringLiteral("等待摄像头画面…"));
         camera.start();
@@ -275,7 +312,7 @@ void MainWindow::registerByFace()
     connect(&expiry, &QTimer::timeout, &dialog, [&] {
         holdStillResult = false;
         clearMatch();
-        debounceStatus(QStringLiteral("请面向摄像头"));
+        if (lastIdentity.isEmpty()) debounceStatus(QStringLiteral("请面向摄像头"));
     });
     connect(&camera, &QCamera::errorOccurred, &dialog, [&](QCamera::Error, const QString &message) {
         clearMatch();
@@ -315,6 +352,7 @@ void MainWindow::registerByFace()
         clearMatch();
         expiry.stop();
         holdStillResult = false;
+        lastIdentity.clear();
         waitingForStill = true;
         discardFrame = inFlight;
         updateStillButton();
@@ -371,10 +409,18 @@ void MainWindow::registerByFace()
             }
             if (!submitted.isValid() || (!fromStill && submitted.elapsed() > 1800)) continue;
             expiry.start(fromStill ? 10000 : 1500);
-            preview->boxes = reply.value(QStringLiteral("boxes")).toArray();
+            preview->setBoxes(reply.value(QStringLiteral("boxes")).toArray(), !fromStill);
             const auto match = reply.value(QStringLiteral("student")).toObject();
             const int id = match.value(QStringLiteral("id")).toInt();
-            streak = id > 0 ? (fromStill || student.id == id ? 2 : 1) : 0;
+            if (!fromStill && id <= 0 && !lastIdentity.isEmpty()) {
+                // Keep the last identity visible and require a fresh match before submitting.
+                preview->matched = false;
+                preview->update();
+                use->setEnabled(false);
+                streak = 0;
+                continue;
+            }
+            streak = id > 0 ? (fromStill ? 2 : student.id == id ? qMin(2, streak + 1) : 1) : 0;
             student.id = id;
             student.name = match.value(QStringLiteral("name")).toString();
             student.department = match.value(QStringLiteral("department")).toString();
@@ -388,12 +434,14 @@ void MainWindow::registerByFace()
             }
             preview->update();
             use->setEnabled(preview->matched);
-            if (preview->matched)
-                showStatus(QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className));
+            if (preview->matched || (id > 0 && lastIdentity.isEmpty())) {
+                lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
+                showStatus(lastIdentity);
+            }
             else if (fromStill) {
                 capturedStill = {};
                 showStatus(reply.value(QStringLiteral("error")).toString(QStringLiteral("照片中未检测到人脸")));
-            } else
+            } else if (lastIdentity.isEmpty())
                 debounceStatus(preview->boxes.isEmpty() ? QStringLiteral("请面向摄像头")
                     : preview->boxes.size() > 1 ? QStringLiteral("请让一人进入画面")
                     : reply.value(QStringLiteral("error")).toString(QStringLiteral("正在匹配，请保持正脸")));

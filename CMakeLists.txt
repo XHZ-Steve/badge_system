@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets)
+find_package(Qt6 REQUIRED COMPONENTS Sql Widgets Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets HttpServer)
 find_package(ZLIB REQUIRED)
 
 # Keep the Windows resource compiler in the same MinGW toolchain as C++.
@@ -71,6 +71,7 @@ add_executable(BadgeSystem WIN32
     mainwindow_badge_ui.cpp
     mainwindow_media.cpp
     mainwindow_face.cpp
+    mainwindow_web_registration.cpp
     studentdialog.h
     studentdialog.cpp
     studentimport.h
@@ -111,6 +112,7 @@ add_custom_command(TARGET BadgeSystem POST_BUILD
 
 target_link_libraries(BadgeSystem PRIVATE
     Qt6::Widgets
+    Qt6::HttpServer
     Qt6::Sql
     Qt6::Gui
     Qt6::PrintSupport
