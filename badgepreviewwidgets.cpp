@@ -220,10 +220,26 @@ BadgeTransformPreview::BadgeTransformPreview(QWidget *parent) : QLabel(parent)
 }
 
 void BadgeTransformPreview::setCanvasTransform(const QRect &rect, const QSize &canvas)
-{ m_canvas = canvas; m_rect = rect; update(); }
+{ setCanvasElements({{BadgeElement::Background, rect}}, canvas); }
+
+void BadgeTransformPreview::setCanvasElements(const QList<BadgeElementBounds> &elements, const QSize &canvas)
+{
+    m_canvas = canvas;
+    m_elements = elements;
+    if (m_activeHandle == None) {
+        m_rect = {};
+        for (const auto &element : elements)
+            if (element.element == m_element) { m_rect = element.rect; break; }
+        if (m_rect.isEmpty()) m_transformSelected = false;
+    }
+    update();
+}
 
 void BadgeTransformPreview::setTransformCallback(std::function<void(const QRect &)> callback)
 { m_callback = std::move(callback); }
+
+void BadgeTransformPreview::setElementCallback(std::function<void(BadgeElement, const QRect &, const QRect &, bool)> callback)
+{ m_elementCallback = std::move(callback); }
 
 void BadgeTransformPreview::paintEvent(QPaintEvent *event)
 {
@@ -232,6 +248,16 @@ void BadgeTransformPreview::paintEvent(QPaintEvent *event)
     const QRectF box = displayRect(m_rect);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    const auto area = imageRect();
+    painter.setPen(QPen(QColor(70, 220, 220), 1));
+    if (m_snap.x() >= 0) {
+        const auto x = area.x() + area.width() * m_snap.x() / m_canvas.width();
+        painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+    }
+    if (m_snap.y() >= 0) {
+        const auto y = area.y() + area.height() * m_snap.y() / m_canvas.height();
+        painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+    }
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(QColor(10, 15, 25, 180), 3));
     painter.drawRect(box);
@@ -248,8 +274,17 @@ void BadgeTransformPreview::mousePressEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton || pixmap().isNull()) {
         QLabel::mousePressEvent(event); return;
     }
-    const QRectF box = displayRect(m_rect);
-    if (!box.contains(event->position())) {
+    auto handle = m_transformSelected ? hitTest(event->position()) : None;
+    if (handle == None || handle == Move) {
+        for (auto it = m_elements.crbegin(); it != m_elements.crend(); ++it) {
+            if (!displayRect(it->rect).adjusted(-3, -3, 3, 3).contains(event->position())) continue;
+            m_element = it->element;
+            m_rect = it->rect;
+            handle = Move;
+            break;
+        }
+    }
+    if (handle == None) {
         m_transformSelected = false;
         m_activeHandle = None;
         unsetCursor();
@@ -258,16 +293,12 @@ void BadgeTransformPreview::mousePressEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-    if (!m_transformSelected) {
-        m_transformSelected = true;
-        setFocus(Qt::MouseFocusReason);
-        update();
-        event->accept();
-        return;
-    }
-    m_activeHandle = hitTest(event->position());
-    if (m_activeHandle == None) return;
+    m_transformSelected = true;
+    setFocus(Qt::MouseFocusReason);
+    m_activeHandle = handle;
+    update();
     m_dragStart = event->position(); m_dragOrigin = m_rect; event->accept();
+    if (m_elementCallback) m_elementCallback(m_element, m_dragOrigin, m_dragOrigin, false);
 }
 
 void BadgeTransformPreview::mouseMoveEvent(QMouseEvent *event)
@@ -286,28 +317,82 @@ void BadgeTransformPreview::mouseMoveEvent(QMouseEvent *event)
     const QPoint delta(qRound((event->position().x() - m_dragStart.x()) * sx),
                        qRound((event->position().y() - m_dragStart.y()) * sy));
     QRect next = m_dragOrigin;
-    if (m_activeHandle == Move) {
-        next.moveTo(m_dragOrigin.topLeft() + delta);
-        next.moveLeft(qBound(0, next.left(), m_canvas.width() - next.width()));
-        next.moveTop(qBound(0, next.top(), m_canvas.height() - next.height()));
-    } else {
-        if (m_activeHandle == Left || m_activeHandle == TopLeft || m_activeHandle == BottomLeft)
-            next.setLeft(qBound(0, m_dragOrigin.left() + delta.x(), m_dragOrigin.right() - 39));
-        if (m_activeHandle == Right || m_activeHandle == TopRight || m_activeHandle == BottomRight)
-            next.setRight(qBound(m_dragOrigin.left() + 39, m_dragOrigin.right() + delta.x(), m_canvas.width() - 1));
-        if (m_activeHandle == Top || m_activeHandle == TopLeft || m_activeHandle == TopRight)
-            next.setTop(qBound(0, m_dragOrigin.top() + delta.y(), m_dragOrigin.bottom() - 39));
-        if (m_activeHandle == Bottom || m_activeHandle == BottomLeft || m_activeHandle == BottomRight)
-            next.setBottom(qBound(m_dragOrigin.top() + 39, m_dragOrigin.bottom() + delta.y(), m_canvas.height() - 1));
+    m_snap = QPoint(-1, -1);
+    const bool left = m_activeHandle == Left || m_activeHandle == TopLeft || m_activeHandle == BottomLeft;
+    const bool right = m_activeHandle == Right || m_activeHandle == TopRight || m_activeHandle == BottomRight;
+    const bool top = m_activeHandle == Top || m_activeHandle == TopLeft || m_activeHandle == TopRight;
+    const bool bottom = m_activeHandle == Bottom || m_activeHandle == BottomLeft || m_activeHandle == BottomRight;
+    const bool move = m_activeHandle == Move;
+    if (move) next.translate(delta);
+    if (left) next.setLeft(next.left() + delta.x());
+    if (right) next.setRight(next.right() + delta.x());
+    if (top) next.setTop(next.top() + delta.y());
+    if (bottom) next.setBottom(next.bottom() + delta.y());
+    if (event->modifiers() & Qt::ShiftModifier) {
+        QList<int> xs{0, m_canvas.width() / 2, m_canvas.width()};
+        QList<int> ys{0, m_canvas.height() / 2, m_canvas.height()};
+        for (const auto &element : m_elements) {
+            if (element.element == m_element) continue;
+            xs << element.rect.left() << element.rect.center().x() << element.rect.right() + 1;
+            ys << element.rect.top() << element.rect.center().y() << element.rect.bottom() + 1;
+        }
+        auto snap = [](const QList<int> &targets, const QList<int> &edges, int tolerance, int &guide) {
+            int correction = 0;
+            int closest = tolerance + 1;
+            for (int target : targets)
+                for (int edge : edges)
+                    if (qAbs(target - edge) < closest) {
+                        closest = qAbs(target - edge);
+                        correction = target - edge;
+                        guide = target;
+                    }
+            return correction;
+        };
+        int x = -1, y = -1;
+        const QList<int> horizontal = move ? QList<int>{next.left(), next.center().x(), next.right() + 1}
+            : left ? QList<int>{next.left()} : right ? QList<int>{next.right() + 1} : QList<int>{};
+        const QList<int> vertical = move ? QList<int>{next.top(), next.center().y(), next.bottom() + 1}
+            : top ? QList<int>{next.top()} : bottom ? QList<int>{next.bottom() + 1} : QList<int>{};
+        const int dx = snap(xs, horizontal, qRound(8 * sx), x);
+        const int dy = snap(ys, vertical, qRound(8 * sy), y);
+        if (move) next.translate(dx, dy);
+        if (left) next.setLeft(next.left() + dx);
+        if (right) next.setRight(next.right() + dx);
+        if (top) next.setTop(next.top() + dy);
+        if (bottom) next.setBottom(next.bottom() + dy);
+        m_snap = QPoint(x, y);
     }
-    if (next == m_rect) return;
-    m_rect = next; update(); if (m_callback) m_callback(m_rect);
+    const QRect unclamped = next;
+    if (move) {
+        next.moveLeft(qBound(0, next.left(), qMax(0, m_canvas.width() - next.width())));
+        next.moveTop(qBound(0, next.top(), qMax(0, m_canvas.height() - next.height())));
+    } else {
+        const int minWidth = qMin(16, m_dragOrigin.width());
+        const int minHeight = qMin(16, m_dragOrigin.height());
+        if (left) next.setLeft(qBound(0, next.left(), qMax(0, next.right() - minWidth + 1)));
+        if (right) next.setRight(qMin(m_canvas.width() - 1, qMax(next.left() + minWidth - 1, next.right())));
+        if (top) next.setTop(qBound(0, next.top(), qMax(0, next.bottom() - minHeight + 1)));
+        if (bottom) next.setBottom(qMin(m_canvas.height() - 1, qMax(next.top() + minHeight - 1, next.bottom())));
+    }
+    if (next.x() != unclamped.x() || next.width() != unclamped.width()) m_snap.setX(-1);
+    if (next.y() != unclamped.y() || next.height() != unclamped.height()) m_snap.setY(-1);
+    update();
+    if (next == m_rect || next.isEmpty()) return;
+    m_rect = next;
+    for (auto &element : m_elements)
+        if (element.element == m_element) { element.rect = next; break; }
+    if (m_callback) m_callback(m_rect);
+    if (m_elementCallback) m_elementCallback(m_element, m_dragOrigin, m_rect, false);
 }
 
 void BadgeTransformPreview::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton && m_activeHandle != None) {
-        m_activeHandle = None; applyCursor(hitTest(event->position())); event->accept(); return;
+        m_activeHandle = None;
+        m_snap = QPoint(-1, -1);
+        if (m_elementCallback) m_elementCallback(m_element, m_dragOrigin, m_rect, true);
+        update();
+        applyCursor(hitTest(event->position())); event->accept(); return;
     }
     QLabel::mouseReleaseEvent(event);
 }
@@ -318,7 +403,10 @@ void BadgeTransformPreview::leaveEvent(QEvent *event)
 void BadgeTransformPreview::focusOutEvent(QFocusEvent *event)
 {
     m_transformSelected = false;
+    const bool dragging = m_activeHandle != None;
     m_activeHandle = None;
+    if (dragging && m_elementCallback) m_elementCallback(m_element, m_dragOrigin, m_rect, true);
+    m_snap = QPoint(-1, -1);
     unsetCursor();
     update();
     QLabel::focusOutEvent(event);
@@ -359,8 +447,8 @@ BadgeTransformPreview::Handle BadgeTransformPreview::hitTest(const QPointF &poin
 {
     if (!m_canvas.isValid() || pixmap().isNull()) return None;
     const QRectF box = displayRect(m_rect);
-    const qreal handleRadius = 28.0; // 只扩大命中热区，控制点视觉尺寸保持不变
-    const qreal edgeRadius = 22.0;
+    const qreal handleRadius = 6.0;
+    const qreal edgeRadius = 4.0;
     const QList<QPointF> points = handlePoints(box);
     const Handle handles[] = {TopLeft, Top, TopRight, Left, Right, BottomLeft, Bottom, BottomRight};
     for (int i = 0; i < points.size(); ++i)

@@ -3,6 +3,7 @@
 #include <QFrame>
 #include <QLabel>
 #include <functional>
+#include "badgemaker.h"
 
 class CenteredZoomSlider;
 class QGraphicsOpacityEffect;
@@ -37,7 +38,9 @@ class BadgeTransformPreview : public QLabel
 public:
     explicit BadgeTransformPreview(QWidget *parent = nullptr);
     void setCanvasTransform(const QRect &rect, const QSize &canvas);
+    void setCanvasElements(const QList<BadgeElementBounds> &elements, const QSize &canvas);
     void setTransformCallback(std::function<void(const QRect &)> callback);
+    void setElementCallback(std::function<void(BadgeElement, const QRect &, const QRect &, bool)> callback);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -56,9 +59,13 @@ private:
     void applyCursor(Handle handle);
     QSize m_canvas;
     QRect m_rect;
+    QList<BadgeElementBounds> m_elements;
+    BadgeElement m_element = BadgeElement::Background;
+    QPoint m_snap{-1, -1};
     Handle m_activeHandle = None;
     bool m_transformSelected = false;
     QPointF m_dragStart;
     QRect m_dragOrigin;
     std::function<void(const QRect &)> m_callback;
+    std::function<void(BadgeElement, const QRect &, const QRect &, bool)> m_elementCallback;
 };

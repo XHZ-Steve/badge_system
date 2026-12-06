@@ -7,6 +7,7 @@
 #include "badgetaglineedit.h"
 #include "combofilter.h"
 #include "printpreviewdialog.h"
+#include "badgeprintgeometry.h"
 #include "roledialog.h"
 #include "networkaddresses.h"
 #include "xlsxreader.h"
@@ -1226,20 +1227,22 @@ void MainWindow::doAutoPreview()
     const BadgeLayout L = m_maker.layout();
     const QImage tmpl = m_maker.templateImage();
     const int bgMode = m_maker.bgMode();
-    auto *watcher = new QFutureWatcher<QImage>(this);
-    connect(watcher, &QFutureWatcher<QImage>::finished, this,
+    auto *watcher = new QFutureWatcher<BadgePreviewImage>(this);
+    connect(watcher, &QFutureWatcher<BadgePreviewImage>::finished, this,
             [this, watcher, gen]() {
-                QImage img = watcher->result();
+                const auto preview = watcher->result();
                 watcher->deleteLater();
                 if (gen != m_previewGeneration) return; // 过期预览丢弃
-                showBadgePreview(img);
+                showBadgePreview(preview);
             });
     watcher->setFuture(QtConcurrent::run([s, photoDir, L, tmpl, bgMode]() {
         BadgeMaker maker;
         maker.setTemplateImage(tmpl);
         maker.setLayout(L);
         maker.setBgMode(bgMode);
-        return maker.makeBadge(s, photoDir, true, true); // 版面预览专属：显示底图与人员照片
+        BadgePreviewImage preview;
+        preview.image = maker.makeBadge(s, photoDir, true, true, &preview.elements);
+        return preview;
     }));
 }
 
@@ -1263,7 +1266,7 @@ void MainWindow::onLayoutChanged()
     L.nameX  = m_nameXEdit->value();   L.nameY  = m_nameYEdit->value();
     L.deptSize  = m_deptSizeEdit->value();
     L.nameSize  = m_nameSizeEdit->value();
-    L.classSize = L.deptSize;
+    L.classSize = m_classSizeEdit->value();
     m_maker.setLayout(L);
     autoPreview();
     updateTaskPreview(); // 版面变更时同步刷新打印任务页右侧预览
@@ -1317,8 +1320,9 @@ void MainWindow::updateBadgeEditButton()
 void MainWindow::loadBadgePreview(const Student &s)
 {
     // 同步合成(用户主动点击"预览选中"时), 显示逻辑与异步预览共用
-    QImage img = m_maker.makeBadge(s, m_photoDirEdit->text().trimmed(), true, true);
-    showBadgePreview(img);
+    BadgePreviewImage preview;
+    preview.image = m_maker.makeBadge(s, m_photoDirEdit->text().trimmed(), true, true, &preview.elements);
+    showBadgePreview(preview);
 }
 
 // 胸卡制作页与打印任务页共用同一套预览缩放逻辑。
@@ -1343,15 +1347,13 @@ static void showScaledBadgePreview(QLabel *label, const QImage &img,
     label->resize(displaySize);
 }
 
-void MainWindow::showBadgePreview(const QImage &img)
+void MainWindow::showBadgePreview(const BadgePreviewImage &preview)
 {
-    if (img.isNull()) return;
-    m_badgePreviewSource = img;
+    if (preview.image.isNull()) return;
+    m_badgePreviewSource = preview.image;
     refreshBadgePreviewZoom();
     if (m_badgeZoomOverlay) m_badgeZoomOverlay->bringToFront();
-    const BadgeLayout &layout = m_maker.layout();
-    m_badgePreview->setCanvasTransform(QRect(layout.bgX, layout.bgY, layout.bgW, layout.bgH),
-                                       QSize(layout.canvasW, layout.canvasH));
+    m_badgePreview->setCanvasElements(preview.elements, preview.image.size());
 }
 
 void MainWindow::refreshBadgePreviewZoom()
@@ -1585,7 +1587,7 @@ void MainWindow::onPrint()
     int copies = dlg.copies();
 
     QString err;
-    if (!sendBadgesToPrinter(images, printerName, copies, offXmm, offYmm, &err)) {
+    if (!sendBadgesToPrinter(images, printerName, copies, offXmm, offYmm, dlg.cardSizeMm(), &err)) {
         QMessageBox::warning(this, QStringLiteral("错误"), err);
         logOperation(QStringLiteral("打印胸卡失败"),
                      QStringLiteral("打印机=%1 份数=%2 错误=%3 人员明细=%4")
@@ -1607,7 +1609,7 @@ void MainWindow::onPrint()
 // 公共打印函数: A4 竖版 300dpi, 每张胸卡一页 (70.1 x 105.1 mm)
 bool MainWindow::sendBadgesToPrinter(const QVector<QImage> &images,
                                      const QString &printerName, int copies,
-                                     qreal offXmm, qreal offYmm, QString *err)
+                                     qreal offXmm, qreal offYmm, const QSizeF &cardSize, QString *err)
 {
     if (printerName.isEmpty() || printerName == QStringLiteral("(未检测到打印机)")) {
         if (err) *err = QStringLiteral("未检测到可用打印机, 请先安装打印机驱动。");
@@ -1615,10 +1617,14 @@ bool MainWindow::sendBadgesToPrinter(const QVector<QImage> &images,
     }
     // 直接创建 QPrinter, 不弹系统打印对话框
     QPrinter printer(QPrinter::HighResolution);
-    printer.setPrinterName(printerName);
-    printer.setPageSize(QPageSize(QPageSize::A4));
-    printer.setPageOrientation(QPageLayout::Portrait);
-    printer.setResolution(300);
+    BadgePrintGeometry::configure(printer, printerName);
+    const QPointF offset(offXmm, offYmm);
+    if (printer.pageLayout().pageSize().id() != QPageSize::A4
+        || !BadgePrintGeometry::printableArea(printer).adjusted(-0.05, -0.05, 0.05, 0.05)
+                .contains(QRectF(offset, cardSize))) {
+        if (err) *err = QStringLiteral("卡片超出打印机可打印区域");
+        return false;
+    }
     printer.setCopyCount(copies);
 
     QPainter p(&printer);
@@ -1629,23 +1635,17 @@ bool MainWindow::sendBadgesToPrinter(const QVector<QImage> &images,
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    // 胸卡固定尺寸: 7.01cm x 10.51cm
-    constexpr qreal cardWmm = 70.1;
-    constexpr qreal cardHmm = 105.1;
-    qreal dpi = printer.resolution();
-    qreal cardW = cardWmm / 25.4 * dpi;
-    qreal cardH = cardHmm / 25.4 * dpi;
-
+    const QRectF card = BadgePrintGeometry::deviceRect(offset, cardSize, printer.resolution());
     for (int i = 0; i < images.size(); ++i) {
-        if (i > 0) printer.newPage();
-        const QImage &img = images[i];
-        QRectF pageRect = printer.pageRect(QPrinter::DevicePixel);
-        qreal x = pageRect.x() + offXmm / 25.4 * dpi;
-        qreal y = pageRect.y() + offYmm / 25.4 * dpi;
-        p.drawImage(QRectF(x, y, cardW, cardH), img);
+        if (i > 0 && !printer.newPage()) {
+            if (err) *err = QStringLiteral("打印机无法开始下一页");
+            return false;
+        }
+        p.drawImage(card, images[i]);
     }
-    p.end();
-    return true;
+    const bool ended = p.end();
+    if (!ended && err) *err = QStringLiteral("打印任务结束失败");
+    return ended;
 }
 
 // ========== 功能联动 + 右键菜单 + 关键字搜索 ==========
@@ -2651,7 +2651,7 @@ void MainWindow::onPrintSelectedTasks()
 
     QString err;
     if (!sendBadgesToPrinter(images, dlg.printerName(), dlg.copies(),
-                             dlg.offsetXMm(), dlg.offsetYMm(), &err)) {
+                             dlg.offsetXMm(), dlg.offsetYMm(), dlg.cardSizeMm(), &err)) {
         // 打印失败: 任务保持"待打印", 人工处理后重打
         QMessageBox::warning(this, QStringLiteral("打印失败"), err);
         logOperation(QStringLiteral("打印任务失败"),

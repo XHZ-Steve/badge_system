@@ -61,22 +61,25 @@ bool BadgeMaker::loadLayers(const QString &path)
 }
 
 // 左对齐绘制: (x, y) 为文字区域左上(像素坐标)
-static void drawLeftText(QPainter &p, int x, int y, const QString &text,
+static QRect drawLeftText(QPainter &p, int x, int y, const QString &text,
                          const QString &family, int pixelSize, bool bold)
 {
-    if (text.isEmpty()) return;
+    if (text.isEmpty()) return {};
     QFont f(family);
     f.setPixelSize(pixelSize);
     if (bold) f.setBold(true);
     p.setFont(f);
-    p.drawText(QPoint(x, y + QFontMetrics(f).ascent()), text);
+    const QFontMetrics metrics(f);
+    const QPoint origin(x, y + metrics.ascent());
+    p.drawText(origin, text);
+    return metrics.boundingRect(text).translated(origin);
 }
 
 // 居中对齐绘制: (cx, cy) 为文字区域中心
-static void drawCenteredAtPoint(QPainter &p, int cx, int cy, const QString &text,
+static QRect drawCenteredAtPoint(QPainter &p, int cx, int cy, const QString &text,
                                 const QString &family, int pixelSize, bool bold)
 {
-    if (text.isEmpty()) return;
+    if (text.isEmpty()) return {};
     QFont f(family);
     f.setPixelSize(pixelSize);
     if (bold) f.setBold(true);
@@ -86,6 +89,7 @@ static void drawCenteredAtPoint(QPainter &p, int cx, int cy, const QString &text
     int x = cx - br.center().x();
     int y = cy + fm.ascent() / 2 - fm.descent() / 2;
     p.drawText(QPoint(x, y), text);
+    return br.translated(x, y);
 }
 
 // 水平居中一行: 行基线 y, 可选前缀 + 值
@@ -120,9 +124,13 @@ static QImage roundImage(const QImage &src, int r)
 }
 
 QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
-                             bool withBackground, bool withPhoto) const
+                             bool withBackground, bool withPhoto, QList<BadgeElementBounds> *elements) const
 {
     const BadgeLayout &L = m_layout;
+    if (elements) elements->clear();
+    const auto record = [elements](BadgeElement element, const QRect &rect) {
+        if (elements && !rect.isEmpty()) elements->append({element, rect});
+    };
     QImage base;
     if (!m_tmpl.isNull())
         base = m_tmpl.scaled(L.canvasW, L.canvasH, Qt::IgnoreAspectRatio,
@@ -132,6 +140,7 @@ QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
         base.fill(L.bgColor);
     }
     if (withBackground) {
+        record(BadgeElement::Background, QRect(L.bgX, L.bgY, L.bgW, L.bgH));
         // 底图: 按版面预览背景模式 + 学生住宿/走读类型选择背景图(替换白色模板)
         // 0=自适应(按学生类型) 1=空白(用白色模板) 2=强制走读 3=强制住宿
         QString boarding;
@@ -183,6 +192,7 @@ QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
                 QImage cropped = scaled.copy(x, y, L.photoW, L.photoH);
                 QImage rounded = roundImage(cropped, 16);
                 p.drawImage(L.photoX, L.photoY, rounded);
+                record(BadgeElement::Photo, QRect(L.photoX, L.photoY, L.photoW, L.photoH));
             }
         }
         // 找不到照片时不覆盖模板, 保持模板原样
@@ -192,16 +202,16 @@ QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
     p.setPen(L.textColor);
 
     // 专业部: (295, 965) 左对齐
-    drawLeftText(p, L.deptX, L.deptY, s.department,
-                 L.fontFamily, L.deptSize, true);
+    record(BadgeElement::Department, drawLeftText(p, L.deptX, L.deptY, s.department,
+                 L.fontFamily, L.deptSize, true));
 
     // 班级: (702, 965) 左对齐
-    drawLeftText(p, L.classX, L.classY, s.className,
-                 L.fontFamily, L.classSize, true);
+    record(BadgeElement::Class, drawLeftText(p, L.classX, L.classY, s.className,
+                 L.fontFamily, L.classSize, true));
 
     // 姓名: (280, 1052) 居中对齐 (以该点为中心)
-    drawCenteredAtPoint(p, L.nameX, L.nameY, s.name,
-                        L.fontFamily, L.nameSize, true);
+    record(BadgeElement::Name, drawCenteredAtPoint(p, L.nameX, L.nameY, s.name,
+                        L.fontFamily, L.nameSize, true));
 
     p.end();
     return img;

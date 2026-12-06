@@ -22,6 +22,7 @@ public:
     int cardCount() const;
     QString printerName() const;
     int copies() const;
+    QSizeF cardSizeMm() const;
 
 private:
     void showCard(int idx);
@@ -30,6 +31,9 @@ private:
     QDoubleSpinBox *m_xSpin;
     QDoubleSpinBox *m_ySpin;
     QComboBox *m_printerCombo;
+    QComboBox *m_cardSizeCombo;
+    QDoubleSpinBox *m_cardWidth;
+    QDoubleSpinBox *m_cardHeight;
     QSpinBox *m_copiesSpin;
     QLabel *m_nameLabel;
     QVector<QImage> m_images;

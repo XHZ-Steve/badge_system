@@ -1,6 +1,8 @@
 #include "printpreviewdialog.h"
+#include "badgeprintgeometry.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
@@ -51,7 +53,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    const auto spins = dialog.findChildren<QDoubleSpinBox *>();
+    auto spins = dialog.findChildren<QDoubleSpinBox *>();
+    spins.removeAll(dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardWidth")));
+    spins.removeAll(dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardHeight")));
     if (spins.size() != 2) {
         std::cerr << "FAILED: print preview position controls\n";
         return 1;
@@ -63,9 +67,20 @@ int main(int argc, char **argv)
         return 1;
     }
     reset->click();
-    if (qAbs(dialog.offsetXMm() - 69.95) > 0.1 || dialog.offsetYMm() != 5.0) {
+    if (qAbs(dialog.offsetXMm() - (210 - dialog.cardSizeMm().width()) / 2) > 0.1
+        || dialog.offsetYMm() < 5.0) {
         std::cerr << "FAILED: print preview reset position\n";
         return 1;
     }
+    auto *preset = dialog.findChild<QComboBox *>(QStringLiteral("printCardSize"));
+    if (!preset) return 1;
+    preset->setCurrentIndex(1);
+    if (dialog.cardSizeMm() != QSizeF(54, 85.6) || spins[0]->maximum() != 156) return 1;
+    reset->click();
+    if (dialog.offsetXMm() != 78) return 1;
+    const QRectF output = BadgePrintGeometry::deviceRect({25.4, 50.8}, dialog.cardSizeMm(), 300);
+    if (qAbs(output.x() - 300) > 0.01 || qAbs(output.y() - 600) > 0.01
+        || qAbs(output.width() * 25.4 / 300 - 54) > 0.01
+        || qAbs(output.height() * 25.4 / 300 - 85.6) > 0.01) return 1;
     return 0;
 }

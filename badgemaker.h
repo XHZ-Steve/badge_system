@@ -52,6 +52,18 @@ struct LayerInfo {
     int left = 0, top = 0, width = 0, height = 0;
 };
 
+enum class BadgeElement { Background, Photo, Department, Class, Name };
+
+struct BadgeElementBounds {
+    BadgeElement element;
+    QRect rect;
+};
+
+struct BadgePreviewImage {
+    QImage image;
+    QList<BadgeElementBounds> elements;
+};
+
 class BadgeMaker
 {
 public:
@@ -75,7 +87,8 @@ public:
     // 用模板合成一张胸卡，photoDir 可选照片目录（在该目录下搜索 姓名.jpg/png 等）。
     // 背景与人员照片是两个独立预览层；打印、导出时都可分别关闭。
     QImage makeBadge(const Student &s, const QString &photoDir = QString(),
-                     bool withBackground = true, bool withPhoto = true) const;
+                     bool withBackground = true, bool withPhoto = true,
+                     QList<BadgeElementBounds> *elements = nullptr) const;
 
 private:
     QImage m_tmpl;

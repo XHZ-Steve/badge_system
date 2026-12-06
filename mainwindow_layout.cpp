@@ -145,7 +145,11 @@ bool MainWindow::applyLayoutSettings(const QJsonObject &obj, QString *error)
     layout.bgX = obj.value(QStringLiteral("bgX")).toInt(0);
     layout.bgY = obj.value(QStringLiteral("bgY")).toInt(0);
     layout.bgW = bgW; layout.bgH = bgH;
-    layout.classSize = obj.value(QStringLiteral("classSize")).toInt(layout.classSize);
+    {
+        const QSignalBlocker blocker(m_classSizeEdit);
+        m_classSizeEdit->setValue(obj.value(QStringLiteral("classSize")).toInt(m_deptSizeEdit->value()));
+        layout.classSize = m_classSizeEdit->value();
+    }
     layout.genderY = obj.value(QStringLiteral("genderY")).toInt(layout.genderY);
     layout.cohortY = obj.value(QStringLiteral("cohortY")).toInt(layout.cohortY);
     layout.centerX = obj.value(QStringLiteral("centerX")).toInt(layout.centerX);

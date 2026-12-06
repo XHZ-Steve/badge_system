@@ -108,7 +108,7 @@ private slots:
     void copyRowsToClipboard(bool fromBadge);
     void openPhotoFolderOfRow();        // 打开当前行学生照片所在文件夹
     void applyBadgeList(const QVector<Student> &list); // 后台搜索结果落地到表格
-    void showBadgePreview(const QImage &img);          // 后台合成结果展示
+    void showBadgePreview(const BadgePreviewImage &preview);          // 后台合成结果展示
     void refreshBadgePreviewZoom();                    // 使用已合成图即时更新缩放
     void updateBadgeEditButton();                      // 按勾选人数切换单人/批量编辑
     void prepareFiltersForEditedStudent(const Student &student); // 最小范围放宽筛选并重建候选
@@ -207,7 +207,7 @@ private slots:
     // 打印公共函数 (onPrint 与打印任务页共用)
     bool sendBadgesToPrinter(const QVector<QImage> &images,
                              const QString &printerName, int copies,
-                             qreal offXmm, qreal offYmm, QString *err);
+                             qreal offXmm, qreal offYmm, const QSizeF &cardSize, QString *err);
 
 private:
     void buildUi();
@@ -381,6 +381,7 @@ private:
     QSpinBox *m_nameYEdit = nullptr;
     QSpinBox *m_nameSizeEdit = nullptr;
     QSpinBox *m_deptSizeEdit = nullptr;
+    QSpinBox *m_classSizeEdit = nullptr;
     QComboBox *m_layoutPresetCombo = nullptr;
     QComboBox *m_bgModeCombo = nullptr; // 版面预览背景: 0自适应 1空白 2走读 3住宿
 

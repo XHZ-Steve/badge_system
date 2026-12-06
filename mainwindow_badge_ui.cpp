@@ -17,6 +17,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
@@ -166,6 +167,7 @@ void MainWindow::buildBadgePage()
         m_classXEdit = makeSpin(702, 0, 2000); m_classYEdit = makeSpin(965, 0, 2000);
         m_nameXEdit = makeSpin(280, 0, 2000); m_nameYEdit = makeSpin(1052, 0, 2000);
         m_nameSizeEdit = makeSpin(40, 10, 200); m_deptSizeEdit = makeSpin(32, 10, 200);
+        m_classSizeEdit = makeSpin(32, 10, 200);
         int r = 0;
         ll->addWidget(new QLabel(QStringLiteral("照片X:")), r, 0); ll->addWidget(m_photoXEdit, r, 1);
         ll->addWidget(new QLabel(QStringLiteral("照片Y:")), r, 2); ll->addWidget(m_photoYEdit, r, 3); r++;
@@ -205,6 +207,7 @@ void MainWindow::buildBadgePage()
         m_maker.setBgMode(0); // 初始化同步, 确保预览立即按学生类型加载背景
         ll->addWidget(new QLabel(QStringLiteral("版面预览背景:")), r, 0);
         ll->addWidget(m_bgModeCombo, r, 1);
+        ll->addWidget(new QLabel(QStringLiteral("班级字号:")), r, 0); ll->addWidget(m_classSizeEdit, r, 1); r++;
         auto *resetBgTransformBtn = new QPushButton(QStringLiteral("重置背景区域"));
         ll->addWidget(resetBgTransformBtn, r, 2, 1, 2); r++;
 
@@ -216,13 +219,63 @@ void MainWindow::buildBadgePage()
         m_badgePreview->setMinimumSize(500, 740);
         m_badgePreview->setStyleSheet(QStringLiteral("QLabel { background-color: #444; }"));
         m_badgePreview->setText(QStringLiteral("选择或勾选学生后自动显示胸卡预览"));
-        m_badgePreview->setTransformCallback([this](const QRect &rect) {
-            BadgeLayout layout = m_maker.layout();
-            layout.bgX = rect.x(); layout.bgY = rect.y();
-            layout.bgW = rect.width(); layout.bgH = rect.height();
+        m_badgePreview->setToolTip(QStringLiteral("拖动元素调整位置，拖动控制点缩放。按住 Shift 对齐。"));
+        m_badgePreview->setElementCallback([this, original = BadgeLayout{}, dragging = false]
+            (BadgeElement element, const QRect &before, const QRect &after, bool finished) mutable {
+            if (finished) {
+                dragging = false;
+                autoPreview();
+                updateTaskPreview();
+                return;
+            }
+            if (!dragging) {
+                original = m_maker.layout();
+                dragging = true;
+                return;
+            }
+            BadgeLayout layout = original;
+            auto set = [](QSpinBox *spin, int value) {
+                const QSignalBlocker blocker(spin);
+                spin->setValue(value);
+                return spin->value();
+            };
+            auto adjustText = [&](int &x, int &y, int &size, QSpinBox *xSpin, QSpinBox *ySpin, QSpinBox *sizeSpin) {
+                const bool widthChanged = before.width() != after.width();
+                const bool heightChanged = before.height() != after.height();
+                const qreal sx = qreal(after.width()) / before.width();
+                const qreal sy = qreal(after.height()) / before.height();
+                const qreal factor = widthChanged && heightChanged ? qMin(sx, sy) : widthChanged ? sx : sy;
+                const int resized = qBound(10, qRound(size * factor), 200);
+                const qreal scale = qreal(resized) / size;
+                const int nextX = after.x() + qRound((x - before.x()) * scale);
+                const int nextY = after.y() + qRound((y - before.y()) * scale);
+                x = set(xSpin, nextX);
+                y = set(ySpin, nextY);
+                size = sizeSpin ? set(sizeSpin, resized) : resized;
+            };
+            switch (element) {
+            case BadgeElement::Background:
+                layout.bgX = after.x(); layout.bgY = after.y();
+                layout.bgW = after.width(); layout.bgH = after.height();
+                break;
+            case BadgeElement::Photo:
+                layout.photoX = set(m_photoXEdit, after.x());
+                layout.photoY = set(m_photoYEdit, after.y());
+                layout.photoW = set(m_photoWEdit, after.width());
+                layout.photoH = set(m_photoHEdit, after.height());
+                break;
+            case BadgeElement::Department:
+                adjustText(layout.deptX, layout.deptY, layout.deptSize, m_deptXEdit, m_deptYEdit, m_deptSizeEdit);
+                break;
+            case BadgeElement::Class:
+                adjustText(layout.classX, layout.classY, layout.classSize, m_classXEdit, m_classYEdit, m_classSizeEdit);
+                break;
+            case BadgeElement::Name:
+                adjustText(layout.nameX, layout.nameY, layout.nameSize, m_nameXEdit, m_nameYEdit, m_nameSizeEdit);
+                break;
+            }
             m_maker.setLayout(layout);
-            autoPreview();
-            updateTaskPreview();
+            if (!m_previewTimer.isActive()) m_previewTimer.start();
         });
         auto *scroll = new QScrollArea;
         scroll->setWidget(m_badgePreview);
@@ -353,7 +406,7 @@ void MainWindow::buildBadgePage()
         auto onLayoutChg = [this]{ onLayoutChanged(); };
         for (QSpinBox *s : {m_photoXEdit, m_photoYEdit, m_photoWEdit, m_photoHEdit,
              m_deptXEdit, m_deptYEdit, m_classXEdit, m_classYEdit,
-             m_nameXEdit, m_nameYEdit, m_nameSizeEdit, m_deptSizeEdit}) {
+             m_nameXEdit, m_nameYEdit, m_nameSizeEdit, m_deptSizeEdit, m_classSizeEdit}) {
             connect(s, QOverload<int>::of(&QSpinBox::valueChanged), onLayoutChg);
         }
         connect(savePresetBtn, &QPushButton::clicked, this, &MainWindow::onSaveLayoutPreset);
