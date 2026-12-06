@@ -29,7 +29,7 @@ fieldset{border:0;padding:0;margin:16px 0}legend{font-weight:700;margin-bottom:7
 <div class="person"><strong id="name"></strong><span id="class"></span></div>
 <label>登记原因<select name="reason" required><option value="">请选择</option><option>损坏或丢失</option><option>更改住宿/走读</option><option>更换班级</option></select></label>
 <label id="boarding-row" hidden>变更后的住宿类型<select name="boarding"><option value="">请选择</option><option>走读</option><option>住宿</option></select></label>
-<label id="class-row" hidden>新班级<input name="newClass" maxlength="80"></label>
+<label id="class-row" hidden>新班级<input name="newClass" list="class-options" maxlength="80" autocomplete="off" placeholder="输入关键字或选择班级"><datalist id="class-options"></datalist></label>
 <div id="proof-row" class="proof" hidden>
 <button type="button" id="proof-open" class="secondary">打开摄像头拍摄证明</button>
 <video id="proof-video" autoplay muted playsinline hidden aria-label="证明摄像头画面"></video>
@@ -82,7 +82,7 @@ async function openFace() {
     $('retry-camera').hidden = false;
   }
 }
-function snapshot(video, square = false) {
+function snapshot(video, square = false, quality = .86) {
   if (!video.videoWidth || !video.videoHeight) throw new Error('摄像头画面尚未就绪。');
   const width = square ? Math.min(video.videoWidth, video.videoHeight) : video.videoWidth;
   const height = square ? width : video.videoHeight;
@@ -92,7 +92,7 @@ function snapshot(video, square = false) {
   canvas.height = Math.round(height*scale);
   canvas.getContext('2d').drawImage(video,(video.videoWidth-width)/2,(video.videoHeight-height)/2,
     width,height,0,0,canvas.width,canvas.height);
-  return new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',.86));
+  return new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
 }
 function money(cents) { return '¥' + (cents / 100).toFixed(2); }
 function updateTotal() {
@@ -125,13 +125,28 @@ $('identify').onclick = async () => {
   $('identify').disabled = true;
   $('face-status').textContent = '正在识别…';
   try {
-    const image = await snapshot($('face-video'), true);
-    const response = await fetch('/face-match',{method:'POST',headers:{...headers,'Content-Type':'image/jpeg'},body:image});
+    const frames = [];
+    for (let index = 0; index < 3; index++) {
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, 160));
+      let image = await snapshot($('face-video'), true);
+      if (image && image.size > 170*1024) image = await snapshot($('face-video'), true, .62);
+      if (!image || image.size > 170*1024) throw new Error('画面无法读取，请重试。');
+      frames.push(await encodeProof(image));
+    }
+    const response = await fetch('/face-match',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(frames)});
     const result = await response.json();
     if (!response.ok) throw new Error(result.message);
-    const priceResponse = await fetch('/prices',{cache:'no-store'});
+    const [priceResponse, classResponse] = await Promise.all([
+      fetch('/prices',{cache:'no-store'}), fetch('/classes',{cache:'no-store'})
+    ]);
     if (!priceResponse.ok) throw new Error('无法读取收费标准，请重试。');
+    if (!classResponse.ok) throw new Error('无法读取班级列表，请重试。');
     prices = await priceResponse.json();
+    $('class-options').replaceChildren(...(await classResponse.json()).map(name => {
+      const option = document.createElement('option');
+      option.value = name;
+      return option;
+    }));
     token = result.token;
     $('name').textContent = result.name;
     $('class').textContent = [result.department,result.className].filter(Boolean).join(' · ');

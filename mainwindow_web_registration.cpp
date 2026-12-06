@@ -117,6 +117,10 @@ void MainWindow::updateWebRegistration()
             {QStringLiteral("shell"), m_shellPriceCents}, {QStringLiteral("rope"), m_ropePriceCents},
             {QStringLiteral("photo"), m_photoPriceCents}});
     });
+    server->route("/classes", QHttpServerRequest::Method::Get, [this, allowedHost](const QHttpServerRequest &req) {
+        if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
+        return QHttpServerResponse(QJsonArray::fromStringList(m_db.distinctClasses()));
+    });
     server->route("/face-match", QHttpServerRequest::Method::Post,
                   [this, allowedHost, faceSlots, secret, secure](const QHttpServerRequest &req) -> QFuture<QHttpServerResponse> {
         if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
@@ -124,8 +128,18 @@ void MainWindow::updateWebRegistration()
         if (!secure && !req.remoteAddress().isLoopback())
             return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请使用 HTTPS 登记地址"), Code::Forbidden));
         const QByteArray image = req.body();
-        if (image.size() < 3 || image.size() > maxFacePhoto
-            || req.value("Content-Type") != "image/jpeg" || !image.startsWith("\xff\xd8\xff"))
+        const bool burst = req.value("Content-Type") == "application/json";
+        bool valid = image.size() >= 3 && image.size() <= maxFacePhoto
+            && req.value("Content-Type") == "image/jpeg" && image.startsWith("\xff\xd8\xff");
+        if (burst) {
+            const auto frames = QJsonDocument::fromJson(image).array();
+            valid = frames.size() == 3;
+            for (const auto &frame : frames) {
+                const auto jpg = QByteArray::fromBase64Encoding(frame.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                valid = valid && jpg && jpg.decoded.size() <= 170 * 1024 && jpg.decoded.startsWith("\xff\xd8\xff");
+            }
+        }
+        if (!valid)
             return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请重新拍摄照片"), Code::BadRequest));
         const auto runtime = faceRuntime();
         if (!runtime.ready())
@@ -133,10 +147,10 @@ void MainWindow::updateWebRegistration()
         if (!faceSlots->tryAcquire())
             return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端正在识别，请稍后再试"), Code::ServiceUnavailable));
         const auto database = m_dbPath;
-        return QtConcurrent::run([runtime, database, image, faceSlots, secret] {
+        return QtConcurrent::run([runtime, database, image, faceSlots, secret, burst] {
             const QSemaphoreReleaser release(*faceSlots);
             QProcess process;
-            process.start(runtime.python, runtime.arguments(database, QStringLiteral("web")));
+            process.start(runtime.python, runtime.arguments(database, burst ? QStringLiteral("web-burst") : QStringLiteral("web")));
             if (!process.waitForStarted(2000))
                 return reply(QStringLiteral("管理端无法启动识别组件"), Code::ServiceUnavailable);
             process.write(image);
@@ -316,12 +330,12 @@ void MainWindow::refreshPendingPayments()
     for (int row = 0; row < tasks.size(); ++row) {
         const auto &task = tasks[row];
         const QStringList cells{task.name, task.className, task.reason, task.accessories.join(QStringLiteral("、")),
-            QStringLiteral("¥%1").arg(task.amountCents / 100.0, 0, 'f', 2), task.submittedAt,
+            QStringLiteral("¥%1").arg(task.amountCents / 100.0, 0, 'f', 2), task.source, task.submittedAt,
             task.proofPath.isEmpty() ? QString() : QStringLiteral("查看证明")};
         for (int column = 0; column < cells.size(); ++column) {
             auto *item = new QTableWidgetItem(cells[column]);
             if (column == 0) item->setData(Qt::UserRole, task.taskKey);
-            if (column == 6) item->setData(Qt::UserRole, task.proofPath);
+            if (column == 7) item->setData(Qt::UserRole, task.proofPath);
             m_pendingPaymentTable->setItem(row, column, item);
         }
         if (task.taskKey == selected) m_pendingPaymentTable->selectRow(row);

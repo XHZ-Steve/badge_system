@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-if __name__ == "__main__" and sys.argv[3:] == ["web"]:
+if __name__ == "__main__" and sys.argv[3:] in (["web"], ["web-burst"]):
     os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16000000")
 
 import cv2
@@ -179,6 +179,37 @@ def best_student(query, students, vectors):
     return students[best]
 
 
+def burst_match(frames, encoder, candidates):
+    if not candidates:
+        raise FaceError("未找到可用的人员照片，请先完成管理端索引")
+    students, vectors = zip(*candidates)
+    gallery = np.asarray(vectors, dtype=np.float32)
+    features = []
+    for frame in frames:
+        image, faces = encoder.detect(base64.b64decode(frame, validate=True))
+        if faces is None:
+            continue
+        if len(faces) != 1:
+            raise FaceError("请确保画面中只有一人")
+        try:
+            features.append(encoder.feature(image, faces[0]))
+        except FaceError:
+            continue
+    if len(features) < 2:
+        raise FaceError("请靠近摄像头，保持正脸后重试")
+    similarities = np.asarray(features, dtype=np.float32) @ gallery.T
+    votes = similarities.argmax(axis=1)
+    best = int(votes[0])
+    if not np.all(votes == best):
+        raise FaceError("本次识别结果不一致，请调整光线后重试")
+    scores = similarities.mean(axis=0)
+    if scores[best] < MIN_SIMILARITY:
+        raise FaceError("未找到匹配人员，请保持正脸后重试")
+    if len(scores) > 1 and scores[best] - np.partition(scores, -2)[-2] < MIN_MARGIN:
+        raise FaceError("有多名相似人员，请调整光线后重试或到管理端登记")
+    return students[best]
+
+
 def emit(result):
     print(json.dumps(result, ensure_ascii=True), flush=True)
 
@@ -230,6 +261,13 @@ def main():
     image = sys.stdin.buffer.read(12 * 1024 * 1024 + 1)
     if not image or len(image) > 12 * 1024 * 1024:
         raise FaceError("未收到有效的摄像头照片")
+    if mode == "web-burst":
+        frames = json.loads(image)
+        if not isinstance(frames, list) or len(frames) != 3 or not all(isinstance(f, str) for f in frames):
+            raise FaceError("未收到完整的人脸画面")
+        candidates, skipped = update_index(database, encoder, read_only=True)
+        return {"student": burst_match(frames, encoder, candidates),
+                "indexed": len(candidates), "skipped": skipped}
     query = np.asarray(encoder.encode(image), dtype=np.float32)
     candidates, skipped = update_index(database, encoder, read_only=(mode == "web"))
     return {"student": find_match(query, candidates), "indexed": len(candidates), "skipped": skipped}

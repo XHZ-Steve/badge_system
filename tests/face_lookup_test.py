@@ -76,11 +76,20 @@ with tempfile.TemporaryDirectory() as directory:
     wide = cv2.resize(wide, (960, round(wide.shape[0] * scale)))
     camera_frame = cv2.imencode(".jpg", wide, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
     assert lookup(camera_frame)["student"]["id"] == live(camera_frame)[0]["student"]["id"] == 1
+    def burst(*frames):
+        data = json.dumps([base64.b64encode(frame).decode() for frame in frames]).encode()
+        run = subprocess.run([sys.executable, str(worker), str(database), str(models), "web-burst"],
+                             input=data, capture_output=True, check=True, timeout=30)
+        return json.loads(run.stdout)
+
+    assert burst(query, blank, camera_frame)["student"]["id"] == 1
+    assert "保持正脸" in burst(query, blank, blank)["error"]
     assert cache.stat().st_mtime_ns == timestamp
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO students VALUES (3, 'Duplicate', 'A', 'B', '', '', 'portrait.jpg')")
     assert "相似" in lookup()["error"]
     assert "相似" in live(query)[0]["error"]
+    assert "相似" in burst(query, query, camera_frame)["error"]
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("DELETE FROM students WHERE id = 3")
         db.execute("UPDATE students SET name = 'Updated' WHERE id = 1")

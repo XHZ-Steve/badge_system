@@ -128,8 +128,7 @@ void MainWindow::buildPrintTaskPage()
         m_taskTable->setSortingEnabled(true);
         m_taskTable->horizontalHeader()->setSectionsClickable(true);
         m_taskTable->horizontalHeader()->setSortIndicatorShown(true);
-        m_taskTable->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
-        m_taskTable->sortItems(1, Qt::AscendingOrder);
+        m_taskTable->sortItems(12, Qt::DescendingOrder);
         enableCheckableHeaderToggle(m_taskTable);
         m_taskTable->viewport()->installEventFilter(this);
         m_taskTable->viewport()->setMouseTracking(true);
@@ -186,10 +185,10 @@ void MainWindow::buildPrintTaskPage()
             changeTabIndex, QTabBar::RightSide, m_changeRequestBadge);
         auto *paymentPage = new QWidget;
         auto *paymentLayout = new QVBoxLayout(paymentPage);
-        m_pendingPaymentTable = new QTableWidget(0, 7);
+        m_pendingPaymentTable = new QTableWidget(0, 8);
         m_pendingPaymentTable->setHorizontalHeaderLabels({QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("原因"), QStringLiteral("配件"), QStringLiteral("应收"),
-            QStringLiteral("提交时间"), QStringLiteral("证明")});
+            QStringLiteral("来源"), QStringLiteral("提交时间"), QStringLiteral("证明")});
         m_pendingPaymentTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_pendingPaymentTable->setSelectionMode(QAbstractItemView::SingleSelection);
         m_pendingPaymentTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -199,12 +198,12 @@ void MainWindow::buildPrintTaskPage()
         paymentLayout->addWidget(webPayment, 0, Qt::AlignRight);
         connect(webPayment, &QPushButton::clicked, this, &MainWindow::confirmWebRegistrationPayment);
         connect(m_pendingPaymentTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
-            if (column == 6) {
+            if (column == 7) {
                 if (const auto *item = m_pendingPaymentTable->item(row, column))
                     locateProofImage(item->data(Qt::UserRole).toString());
             } else confirmWebRegistrationPayment();
         });
-        m_taskListsTabs->addTab(paymentPage, QStringLiteral("待付款列表"));
+        m_taskListsTabs->insertTab(1, paymentPage, QStringLiteral("待付款列表"));
         midSplit->addWidget(m_taskListsTabs);
 
         // 右侧胸卡预览 (使用与胸卡制作页相同的版面方案 m_maker)

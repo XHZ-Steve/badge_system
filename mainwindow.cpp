@@ -343,7 +343,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_CHANGE_REQUESTS")
         && m_tabIndexTask >= 0 && m_taskListsTabs) {
         m_tabs->setCurrentIndex(m_tabIndexTask);
-        m_taskListsTabs->setCurrentIndex(1);
+        m_taskListsTabs->setCurrentIndex(2);
     }
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TABLE_SELECTION")
         && m_tabIndexTask >= 0) {
