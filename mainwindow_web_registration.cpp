@@ -11,6 +11,7 @@
 #include <QSslCertificate>
 #include <QSslKey>
 #include <QSslServer>
+#include <QSslSocket>
 #include <QUuid>
 #include <QHttpServer>
 #include <QHttpServerConfiguration>
@@ -66,7 +67,7 @@ void MainWindow::updateWebRegistration()
     const auto certificates = QSslCertificate::fromPath(tlsDir.filePath(QStringLiteral("certificate.pem")));
     QFile keyFile(tlsDir.filePath(QStringLiteral("key.pem")));
     bool secure = false;
-    if (!certificates.isEmpty() && keyFile.open(QIODevice::ReadOnly)) {
+    if (QSslSocket::supportsSsl() && !certificates.isEmpty() && keyFile.open(QIODevice::ReadOnly)) {
         const QSslKey key(&keyFile, QSsl::Rsa);
         if (!key.isNull()) {
             auto *tls = new QSslServer(server);
@@ -253,10 +254,18 @@ void MainWindow::updateWebRegistration()
     } else {
         m_webRegistration = server;
         for (const auto &address : addresses) {
+            if (!secure && address != QStringLiteral("127.0.0.1")) continue;
+            if (secure) {
+                const auto names = certificates.first().subjectAlternativeNames();
+                if (!names.values(QSsl::IpAddressEntry).contains(address)) continue;
+            }
             const auto url = QStringLiteral("%1://%2:%3/").arg(secure ? QStringLiteral("https") : QStringLiteral("http"), address).arg(webPort);
             links.append(QStringLiteral("<a href=\"%1\">%1</a>").arg(url));
         }
-        m_webRegistrationLink->setText(QStringLiteral("网页登记　%1").arg(links.join(QStringLiteral("　"))));
+        const QString hint = !secure ? QStringLiteral("网页登记（手机需配置 HTTPS）")
+            : links.size() <= 1 ? QStringLiteral("网页登记（证书需包含当前局域网 IP）")
+                                : QStringLiteral("网页登记（HTTPS）");
+        m_webRegistrationLink->setText(QStringLiteral("%1　%2").arg(hint, links.join(QStringLiteral("　"))));
     }
     m_webRegistrationLink->show();
 }
