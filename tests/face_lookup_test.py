@@ -83,13 +83,16 @@ with tempfile.TemporaryDirectory() as directory:
         return json.loads(run.stdout)
 
     assert burst(query, blank, camera_frame)["student"]["id"] == 1
-    assert "保持正脸" in burst(query, blank, blank)["error"]
+    assert burst(query, blank, blank)["retry"]
+    assert burst(query, blank, camera_frame, blank, query)["student"]["id"] == 1
+    assert burst(query, blank, query, blank, blank)["retry"]
     assert cache.stat().st_mtime_ns == timestamp
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO students VALUES (3, 'Duplicate', 'A', 'B', '', '', 'portrait.jpg')")
     assert "相似" in lookup()["error"]
     assert "相似" in live(query)[0]["error"]
     assert "相似" in burst(query, query, camera_frame)["error"]
+    assert "相似" in burst(query, query, camera_frame, query, blank)["error"]
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("DELETE FROM students WHERE id = 3")
         db.execute("UPDATE students SET name = 'Updated' WHERE id = 1")

@@ -121,21 +121,33 @@ reason.onchange = () => {
 };
 form.addEventListener('change', event => { if (event.target.dataset.key) updateTotal(); });
 $('retry-camera').onclick = openFace;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function matchCamera(guided) {
+  const frames = [];
+  const limit = (guided ? 100 : 170) * 1024;
+  const count = guided ? 5 : 3;
+  for (let index = 0; index < count; index++) {
+    if (guided) {
+      $('face-status').textContent = ['请慢慢向左转头', '请慢慢向右转头', '请回到正面，眨眨眼'][Math.min(2, Math.floor(index / 2))];
+      await pause(550);
+    } else if (index > 0) await pause(160);
+    let image = await snapshot($('face-video'), true);
+    if (image && image.size > limit) image = await snapshot($('face-video'), true, .62);
+    if (!image || image.size > limit) throw new Error('画面无法读取，请重试。');
+    frames.push(await encodeProof(image));
+  }
+  $('face-status').textContent = '正在比对…';
+  const response = await fetch('/face-match',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(frames)});
+  const result = await response.json();
+  return {ok:response.ok, ...result};
+}
 $('identify').onclick = async () => {
   $('identify').disabled = true;
   $('face-status').textContent = '正在识别…';
   try {
-    const frames = [];
-    for (let index = 0; index < 3; index++) {
-      if (index > 0) await new Promise(resolve => setTimeout(resolve, 160));
-      let image = await snapshot($('face-video'), true);
-      if (image && image.size > 170*1024) image = await snapshot($('face-video'), true, .62);
-      if (!image || image.size > 170*1024) throw new Error('画面无法读取，请重试。');
-      frames.push(await encodeProof(image));
-    }
-    const response = await fetch('/face-match',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(frames)});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message);
+    let result = await matchCamera(false);
+    if (!result.ok && result.retry) result = await matchCamera(true);
+    if (!result.ok) throw new Error(result.message);
     const [priceResponse, classResponse] = await Promise.all([
       fetch('/prices',{cache:'no-store'}), fetch('/classes',{cache:'no-store'})
     ]);

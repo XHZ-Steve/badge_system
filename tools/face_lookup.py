@@ -28,6 +28,10 @@ class FaceError(ValueError):
     pass
 
 
+class RetryFace(FaceError):
+    pass
+
+
 class Encoder:
     def __init__(self, models):
         detector, recognizer = (models / name for name in (DETECTOR, RECOGNIZER))
@@ -195,18 +199,21 @@ def burst_match(frames, encoder, candidates):
             features.append(encoder.feature(image, faces[0]))
         except FaceError:
             continue
-    if len(features) < 2:
-        raise FaceError("请靠近摄像头，保持正脸后重试")
+    guided = len(frames) == 5
+    if len(features) < (3 if guided else 2):
+        raise RetryFace("请靠近摄像头，保持正脸后重试")
     similarities = np.asarray(features, dtype=np.float32) @ gallery.T
     votes = similarities.argmax(axis=1)
-    best = int(votes[0])
-    if not np.all(votes == best):
-        raise FaceError("本次识别结果不一致，请调整光线后重试")
-    scores = similarities.mean(axis=0)
+    counts = np.bincount(votes, minlength=len(students))
+    best = int(counts.argmax())
+    minimum = max(3, len(votes) - 1) if guided else len(votes)
+    if counts[best] < minimum:
+        raise RetryFace("本次识别结果不一致，请调整光线后重试")
+    scores = similarities[votes == best].mean(axis=0)
     if scores[best] < MIN_SIMILARITY:
-        raise FaceError("未找到匹配人员，请保持正脸后重试")
+        raise RetryFace("未找到匹配人员，请保持正脸后重试")
     if len(scores) > 1 and scores[best] - np.partition(scores, -2)[-2] < MIN_MARGIN:
-        raise FaceError("有多名相似人员，请调整光线后重试或到管理端登记")
+        raise RetryFace("有多名相似人员，请调整光线后重试或到管理端登记")
     return students[best]
 
 
@@ -263,7 +270,7 @@ def main():
         raise FaceError("未收到有效的摄像头照片")
     if mode == "web-burst":
         frames = json.loads(image)
-        if not isinstance(frames, list) or len(frames) != 3 or not all(isinstance(f, str) for f in frames):
+        if not isinstance(frames, list) or len(frames) not in (3, 5) or not all(isinstance(f, str) for f in frames):
             raise FaceError("未收到完整的人脸画面")
         candidates, skipped = update_index(database, encoder, read_only=True)
         return {"student": burst_match(frames, encoder, candidates),
@@ -276,6 +283,8 @@ def main():
 if __name__ == "__main__":
     try:
         result = main()
+    except RetryFace as error:
+        result = {"error": str(error), "retry": True}
     except FaceError as error:
         result = {"error": str(error)}
     except (OSError, ValueError, sqlite3.Error, cv2.error):

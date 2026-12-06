@@ -17,6 +17,7 @@
 #include <QHttpServerConfiguration>
 #include <QHttpServerRequest>
 #include <QHttpServerResponse>
+#include <QHttpHeaders>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -33,7 +34,6 @@
 
 namespace {
 using Code = QHttpServerResponse::StatusCode;
-constexpr quint16 webPort = 17894;
 constexpr qsizetype maxFacePhoto = 512 * 1024;
 const auto webSource = QStringLiteral("网页登记");
 const auto pendingPayment = QStringLiteral("待付款");
@@ -46,6 +46,13 @@ QHttpServerResponse reply(const QString &message, Code code = Code::Ok)
 QByteArray sign(const QByteArray &payload, const QByteArray &secret)
 {
     return QMessageAuthenticationCode::hash(payload, secret, QCryptographicHash::Sha256).toHex();
+}
+
+quint16 configuredPort(const char *variable, quint16 fallback)
+{
+    bool ok = false;
+    const int port = qEnvironmentVariableIntValue(variable, &ok);
+    return ok && port > 0 && port <= 65535 ? quint16(port) : fallback;
 }
 }
 
@@ -61,6 +68,8 @@ void MainWindow::updateWebRegistration()
         return;
     }
     if (m_webRegistration) return;
+    const auto webPort = configuredPort("BADGE_WEB_PORT", 17894);
+    const auto redirectPort = configuredPort("BADGE_WEB_REDIRECT_PORT", 17895);
     auto *server = new QHttpServer(this);
     QTcpServer *listener = new QTcpServer(server);
     const QDir tlsDir(QDir(m_databaseDir).filePath(QStringLiteral("web-tls")));
@@ -133,10 +142,11 @@ void MainWindow::updateWebRegistration()
             && req.value("Content-Type") == "image/jpeg" && image.startsWith("\xff\xd8\xff");
         if (burst) {
             const auto frames = QJsonDocument::fromJson(image).array();
-            valid = frames.size() == 3;
+            valid = frames.size() == 3 || frames.size() == 5;
+            const qsizetype frameLimit = frames.size() == 5 ? 100 * 1024 : 170 * 1024;
             for (const auto &frame : frames) {
                 const auto jpg = QByteArray::fromBase64Encoding(frame.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-                valid = valid && jpg && jpg.decoded.size() <= 170 * 1024 && jpg.decoded.startsWith("\xff\xd8\xff");
+                valid = valid && jpg && jpg.decoded.size() <= frameLimit && jpg.decoded.startsWith("\xff\xd8\xff");
             }
         }
         if (!valid)
@@ -163,7 +173,10 @@ void MainWindow::updateWebRegistration()
             const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
             const auto student = result.value(QStringLiteral("student")).toObject();
             if (student.value(QStringLiteral("id")).toInt() <= 0)
-                return reply(result.value(QStringLiteral("error")).toString(QStringLiteral("未能识别人脸")), Code::BadRequest);
+                return QHttpServerResponse(QJsonObject{
+                    {QStringLiteral("message"), result.value(QStringLiteral("error")).toString(QStringLiteral("未能识别人脸"))},
+                    {QStringLiteral("retry"), result.value(QStringLiteral("retry")).toBool()}
+                }, Code::BadRequest);
             const QByteArray identity = QByteArray::number(student.value(QStringLiteral("id")).toInt())
                 + ':' + QByteArray::number(QDateTime::currentSecsSinceEpoch() + 600);
             const QByteArray token = identity + ':' + sign(identity + database.toUtf8(), secret);
@@ -279,7 +292,33 @@ void MainWindow::updateWebRegistration()
         const QString hint = !secure ? QStringLiteral("网页登记（手机需配置 HTTPS）")
             : links.size() <= 1 ? QStringLiteral("网页登记（证书需包含当前局域网 IP）")
                                 : QStringLiteral("网页登记（HTTPS）");
-        m_webRegistrationLink->setText(QStringLiteral("%1　%2").arg(hint, links.join(QStringLiteral("　"))));
+        QString redirectHint;
+        if (secure) {
+            auto *redirect = new QHttpServer(server);
+            auto *http = new QTcpServer(redirect);
+            auto redirectConfig = config;
+            redirectConfig.setMaximumBodySize(4096);
+            redirect->setConfiguration(redirectConfig);
+            const auto certified = certificates.first().subjectAlternativeNames().values(QSsl::IpAddressEntry);
+            redirect->route("/", QHttpServerRequest::Method::Get, [addresses, certified, webPort](const QHttpServerRequest &req) {
+                const auto host = QString::fromLatin1(req.value("Host")).section(QLatin1Char(':'), 0, 0);
+                if (!addresses.contains(host) || !certified.contains(host))
+                    return QHttpServerResponse(Code::Forbidden);
+                QHttpHeaders headers;
+                headers.append(QHttpHeaders::WellKnownHeader::Location,
+                               QStringLiteral("https://%1:%2/").arg(host).arg(webPort).toLatin1());
+                QHttpServerResponse response(Code::TemporaryRedirect);
+                response.setHeaders(std::move(headers));
+                return response;
+            });
+            if (http->listen(QHostAddress::AnyIPv4, redirectPort) && redirect->bind(http))
+                redirectHint = QStringLiteral("　HTTP 跳转端口 %1").arg(redirectPort);
+            else {
+                delete redirect;
+                redirectHint = QStringLiteral("　HTTP 跳转端口 %1 无法监听").arg(redirectPort);
+            }
+        }
+        m_webRegistrationLink->setText(QStringLiteral("%1　%2%3").arg(hint, links.join(QStringLiteral("　")), redirectHint));
     }
     m_webRegistrationLink->show();
 }
