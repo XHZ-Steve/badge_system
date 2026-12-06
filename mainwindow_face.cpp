@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "faceruntime.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -31,22 +32,17 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 
-namespace {
-struct FaceRuntime {
-    QString python;
-    QString script;
-    QDir models;
-    bool ready() const
-    {
-        return !python.isEmpty() && QFileInfo(script).isFile()
-            && models.exists(QStringLiteral("face_detection_yunet_2023mar.onnx"))
-            && models.exists(QStringLiteral("face_recognition_sface_2021dec.onnx"));
-    }
-    QStringList arguments(const QString &database, const QString &mode) const
-    {
-        return {script, database, models.absolutePath(), mode};
-    }
-};
+bool FaceRuntime::ready() const
+{
+    return !python.isEmpty() && QFileInfo(script).isFile()
+        && models.exists(QStringLiteral("face_detection_yunet_2023mar.onnx"))
+        && models.exists(QStringLiteral("face_recognition_sface_2021dec.onnx"));
+}
+
+QStringList FaceRuntime::arguments(const QString &database, const QString &mode) const
+{
+    return {script, database, models.absolutePath(), mode};
+}
 
 FaceRuntime faceRuntime()
 {
@@ -63,6 +59,7 @@ FaceRuntime faceRuntime()
     return {python, script, models};
 }
 
+namespace {
 QRectF singleFaceBox(const QJsonArray &boxes)
 {
     if (boxes.size() != 1) return {};

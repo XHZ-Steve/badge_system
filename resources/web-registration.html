@@ -14,11 +14,26 @@ textarea{resize:vertical;min-height:74px}fieldset{border:0;padding:0;margin:0 0 
 .options{display:flex;flex-wrap:wrap;gap:8px}.options label{display:flex;align-items:center;gap:5px;border:1px solid #b9c9bf;border-radius:8px;min-height:44px;padding:0 9px;margin:0;font-weight:400}
 input[type=checkbox]{accent-color:#136849}button{width:100%;min-height:48px;border:none;border-radius:8px;background:#136849;color:white;font:inherit;font-weight:700;transition:background-color .15s}button:hover{background:#0b5238}button:disabled{opacity:.65}
 :focus-visible{outline:3px solid #147e58;outline-offset:3px}#result{margin:12px 0 0;color:#31584a;line-height:1.5}#result:empty{display:none}#result.error{color:#9e2e28}
+[hidden]{display:none!important}.face{margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid #cfdbd3}
+.face-actions{display:flex;gap:8px;flex-wrap:wrap}.face button{width:auto;padding:0 14px}.face button.secondary{background:#e8f1eb;color:#154638}
+.face video,.face img{width:100%;max-height:260px;object-fit:contain;background:#152820;border-radius:8px;margin:10px 0}
+#face-status{margin:8px 0 0;color:#31584a}#face-status:empty{display:none}
 @media(max-width:360px){.row{grid-template-columns:1fr}}@media(prefers-reduced-motion:reduce){button{transition:none}}
 </style>
 <main>
 <header><h1>胸卡补办登记</h1></header>
 <form id="registration">
+  <section class="face" aria-label="人脸查找档案">
+    <input id="face-file" type="file" accept="image/*" capture="user" hidden>
+    <div class="face-actions">
+      <button id="face-open" type="button" class="secondary">拍摄人脸</button>
+      <button id="face-match" type="button" hidden>识别照片</button>
+      <button id="face-close" type="button" class="secondary" hidden>关闭相机</button>
+    </div>
+    <video id="face-video" autoplay muted playsinline hidden></video>
+    <img id="face-preview" alt="待识别照片预览" hidden>
+    <p id="face-status" role="status" aria-live="polite"></p>
+  </section>
   <div class="row">
     <label>姓名<input name="name" required maxlength="60" autocomplete="name"></label>
     <label>班级<input name="className" required maxlength="80"></label>
@@ -37,8 +52,93 @@ input[type=checkbox]{accent-color:#136849}button{width:100%;min-height:48px;bord
 </main>
 <script>
 const form = document.querySelector('#registration');
-const button = form.querySelector('button');
+const button = form.querySelector('button[type=submit]');
 const result = document.querySelector('#result');
+const faceFile = document.querySelector('#face-file');
+const faceOpen = document.querySelector('#face-open');
+const faceMatch = document.querySelector('#face-match');
+const faceClose = document.querySelector('#face-close');
+const video = document.querySelector('#face-video');
+const preview = document.querySelector('#face-preview');
+const faceStatus = document.querySelector('#face-status');
+let stream, photoUrl;
+let matching = false;
+function clearCamera() {
+  if (stream) stream.getTracks().forEach(track => track.stop());
+  stream = null;
+  video.srcObject = null;
+  video.hidden = true;
+  if (photoUrl) URL.revokeObjectURL(photoUrl);
+  photoUrl = null;
+  preview.removeAttribute('src');
+  preview.hidden = true;
+  faceFile.value = '';
+  faceMatch.hidden = true;
+  faceClose.hidden = true;
+}
+faceClose.onclick = clearCamera;
+window.addEventListener('pagehide', clearCamera);
+faceOpen.onclick = async () => {
+  clearCamera();
+  faceStatus.textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) { faceFile.click(); return; }
+  faceOpen.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode:'user'}});
+    video.srcObject = stream;
+    video.hidden = false;
+    faceClose.hidden = false;
+    faceMatch.hidden = false;
+  } catch {
+    faceFile.click();
+  } finally {
+    faceOpen.disabled = false;
+  }
+};
+faceFile.onchange = () => {
+  const file = faceFile.files[0];
+  if (!file) return;
+  clearCamera();
+  photoUrl = URL.createObjectURL(file);
+  preview.src = photoUrl;
+  preview.hidden = false;
+  faceMatch.hidden = false;
+  faceClose.hidden = false;
+};
+faceMatch.onclick = async () => {
+  if (matching) return;
+  const source = stream ? video : preview;
+  const width = stream ? video.videoWidth : preview.naturalWidth;
+  const height = stream ? video.videoHeight : preview.naturalHeight;
+  if (!width || !height) { faceStatus.textContent = '画面尚未就绪，请稍后重试。'; return; }
+  matching = true;
+  faceOpen.disabled = faceMatch.disabled = faceClose.disabled = button.disabled = true;
+  faceStatus.textContent = '正在识别…';
+  try {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 960 / Math.max(width, height));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+    clearCamera();
+    const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .9));
+    if (!image || image.size > 512 * 1024) throw new Error();
+    const response = await fetch('/face-match', {
+      method: 'POST', headers: {'Content-Type':'image/jpeg','X-Badge-Registration':'1'}, body: image
+    });
+    const match = await response.json();
+    if (response.ok) {
+      for (const name of ['name', 'className', 'department'])
+        form.elements.namedItem(name).value = match[name] || '';
+      faceStatus.textContent = '已填入档案，请核对后提交。';
+    } else faceStatus.textContent = match.message;
+  } catch {
+    faceStatus.textContent = '识别未完成，请重拍或手动填写。';
+  } finally {
+    matching = false;
+    faceOpen.disabled = faceMatch.disabled = faceClose.disabled = button.disabled = false;
+  }
+};
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (button.disabled) return;

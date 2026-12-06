@@ -11,6 +11,9 @@ import sys
 import tempfile
 import time
 
+if __name__ == "__main__" and sys.argv[3:] == ["web"]:
+    os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16000000")
+
 import cv2
 import numpy as np
 
@@ -228,7 +231,7 @@ def main():
     if not image or len(image) > 12 * 1024 * 1024:
         raise FaceError("未收到有效的摄像头照片")
     query = np.asarray(encoder.encode(image), dtype=np.float32)
-    candidates, skipped = update_index(database, encoder)
+    candidates, skipped = update_index(database, encoder, read_only=(mode == "web"))
     return {"student": find_match(query, candidates), "indexed": len(candidates), "skipped": skipped}
 
 

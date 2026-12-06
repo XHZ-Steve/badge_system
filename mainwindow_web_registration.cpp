@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "faceruntime.h"
 
 #include <QFile>
 #include <QHttpServer>
@@ -9,14 +10,20 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMessageBox>
+#include <QProcess>
+#include <QSemaphore>
 #include <QNetworkInterface>
 #include <QSqlQuery>
 #include <QTableWidget>
 #include <QTcpServer>
+#include <QtConcurrentRun>
+#include <QFuture>
+#include <memory>
 
 namespace {
 using Code = QHttpServerResponse::StatusCode;
 constexpr quint16 webPort = 17894;
+constexpr qsizetype maxFacePhoto = 512 * 1024;
 const auto webSource = QStringLiteral("网页登记");
 const auto pendingPayment = QStringLiteral("待付款");
 
@@ -55,7 +62,7 @@ void MainWindow::updateWebRegistration()
     }
     QHttpServerConfiguration config;
     config.setWhitelist(subnets);
-    config.setMaximumBodySize(4096);
+    config.setMaximumBodySize(maxFacePhoto);
     config.setRateLimitPerSecond(5);
     server->setConfiguration(config);
     auto allowedHost = [addresses](const QHttpServerRequest &req) {
@@ -68,10 +75,51 @@ void MainWindow::updateWebRegistration()
         if (!html.open(QIODevice::ReadOnly)) return QHttpServerResponse(Code::InternalServerError);
         return QHttpServerResponse("text/html; charset=utf-8", html.readAll());
     });
+    const auto faceSlots = std::make_shared<QSemaphore>(1);
+    server->route("/face-match", QHttpServerRequest::Method::Post,
+                  [this, allowedHost, faceSlots](const QHttpServerRequest &req) -> QFuture<QHttpServerResponse> {
+        if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
+            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请求来源无效"), Code::Forbidden));
+        const QByteArray image = req.body();
+        if (image.size() < 3 || image.size() > maxFacePhoto
+            || req.value("Content-Type") != "image/jpeg" || !image.startsWith("\xff\xd8\xff"))
+            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请重新拍摄照片"), Code::BadRequest));
+        const auto runtime = faceRuntime();
+        if (!runtime.ready())
+            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端尚未安装人脸识别组件"), Code::ServiceUnavailable));
+        if (!faceSlots->tryAcquire())
+            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端正在识别，请稍后再试"), Code::ServiceUnavailable));
+        const auto database = m_dbPath;
+        return QtConcurrent::run([runtime, database, image, faceSlots] {
+            const QSemaphoreReleaser release(*faceSlots);
+            QProcess process;
+            process.start(runtime.python, runtime.arguments(database, QStringLiteral("web")));
+            if (!process.waitForStarted(2000))
+                return reply(QStringLiteral("管理端无法启动识别组件"), Code::ServiceUnavailable);
+            process.write(image);
+            process.closeWriteChannel();
+            if (!process.waitForFinished(8000)) {
+                process.kill();
+                process.waitForFinished(1000);
+                return reply(QStringLiteral("识别超时，请重试"), Code::ServiceUnavailable);
+            }
+            const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+            const auto student = result.value(QStringLiteral("student")).toObject();
+            if (student.value(QStringLiteral("id")).toInt() <= 0)
+                return reply(result.value(QStringLiteral("error")).toString(QStringLiteral("未能识别人脸")), Code::BadRequest);
+            return QHttpServerResponse(QJsonObject{
+                {QStringLiteral("name"), student.value(QStringLiteral("name"))},
+                {QStringLiteral("className"), student.value(QStringLiteral("class_name"))},
+                {QStringLiteral("department"), student.value(QStringLiteral("department"))}
+            });
+        });
+    });
     server->route("/registration", QHttpServerRequest::Method::Post,
                   [this, allowedHost](const QHttpServerRequest &req) {
         if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
             return reply(QStringLiteral("请求来源无效"), Code::Forbidden);
+        if (req.body().size() > 4096)
+            return reply(QStringLiteral("登记内容过长"), Code::BadRequest);
         const auto fields = QJsonDocument::fromJson(req.body()).object();
         const auto name = fields.value(QStringLiteral("name")).toString().trimmed();
         const auto className = fields.value(QStringLiteral("className")).toString().trimmed();
