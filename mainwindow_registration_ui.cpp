@@ -148,7 +148,15 @@ void MainWindow::buildRegistrationPage()
         auto *nameColumn = new QVBoxLayout;
         nameColumn->setContentsMargins(0, 0, 0, 0);
         nameColumn->setSpacing(4);
-        nameColumn->addWidget(m_regNameEdit);
+        auto *nameRow = new QHBoxLayout;
+        auto *faceButton = new QPushButton(QStringLiteral("人脸识别"));
+        faceButton->setObjectName(QStringLiteral("registrationFaceButton"));
+        faceButton->setMinimumHeight(46);
+        faceButton->setToolTip(QStringLiteral("拍摄正脸，从本机管理端人员照片中查找档案"));
+        nameRow->addWidget(m_regNameEdit, 1);
+        nameRow->addWidget(faceButton);
+        nameColumn->addLayout(nameRow);
+        connect(faceButton, &QPushButton::clicked, this, &MainWindow::registerByFace);
         nameColumn->addWidget(m_regSearchHint);
         form->addRow(QStringLiteral("姓名:"), nameColumn);
 

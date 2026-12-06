@@ -31,6 +31,10 @@ settings.json
 .backups/
 .proofs/
 .proof-inbox/
+.face-index.json
+face-models/
+face-runtime/
+__pycache__/
 operation_log.txt
 
 # Local student/personnel samples (contain personal data; never version them)

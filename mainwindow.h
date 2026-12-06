@@ -120,6 +120,8 @@ private slots:
     void updatePhotoHoverTarget(QTableWidgetItem *item, const QPoint &globalPos);
     void setPhotoHoverUnderline(bool underline);
     void captureProofWithCamera();
+    QImage captureCameraImage(const QString &title, const QString &acceptText);
+    void registerByFace();
     void editStudentById(int id, int focusField = -1); // 按 id 打开学生编辑对话框
     void copySelectedCells(QTableWidget *t);           // 复制选中的单元格值(单个或多个)
     void batchEditCells(QTableWidget *t, bool fromBadge); // 批量修改选中单元格值(需同列)

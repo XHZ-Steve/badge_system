@@ -155,17 +155,17 @@ void MainWindow::hidePhotoHoverPreview()
     m_photoHoverRenderedKey.clear();
 }
 
-void MainWindow::captureProofWithCamera()
+QImage MainWindow::captureCameraImage(const QString &title, const QString &acceptText)
 {
     const QList<QCameraDevice> devices = QMediaDevices::videoInputs();
     if (devices.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("本地摄像头"),
                                  QStringLiteral("没有检测到可用摄像头。请连接摄像头并允许 Windows 相机权限后重试。"));
-        return;
+        return {};
     }
 
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("拍摄证明图片"));
+    dialog.setWindowTitle(title);
     dialog.resize(820, 650);
     auto *layout = new QVBoxLayout(&dialog);
     auto *top = new QHBoxLayout;
@@ -194,13 +194,13 @@ void MainWindow::captureProofWithCamera()
     auto *buttons = new QHBoxLayout;
     auto *captureButton = new QPushButton(QStringLiteral("拍摄"));
     auto *retryButton = new QPushButton(QStringLiteral("重拍"));
-    auto *useButton = new QPushButton(QStringLiteral("使用照片"));
+    auto *useButton = new QPushButton(acceptText);
     auto *cancelButton = new QPushButton(QStringLiteral("取消"));
     captureButton->setEnabled(false);
     captureButton->setFixedSize(88, 88);
     captureButton->setMask(QRegion(captureButton->rect(), QRegion::Ellipse));
     captureButton->setToolTip(QStringLiteral("拍摄"));
-    captureButton->setAccessibleName(QStringLiteral("拍摄证明照片"));
+    captureButton->setAccessibleName(QStringLiteral("拍摄照片"));
     captureButton->setCursor(Qt::PointingHandCursor);
     captureButton->setStyleSheet(QStringLiteral(
         "QPushButton{color:white;font-size:15px;font-weight:700;"
@@ -287,10 +287,17 @@ void MainWindow::captureProofWithCamera()
     startCamera(0);
     if (dialog.exec() != QDialog::Accepted || capturedImage.isNull()) {
         if (camera) camera->stop();
-        return;
+        return {};
     }
     if (camera) camera->stop();
+    return capturedImage;
+}
 
+void MainWindow::captureProofWithCamera()
+{
+    const QImage capturedImage = captureCameraImage(QStringLiteral("拍摄证明图片"),
+                                                   QStringLiteral("使用照片"));
+    if (capturedImage.isNull()) return;
     QImage normalized = capturedImage;
     if (normalized.width() > 1600 || normalized.height() > 1600)
         normalized = normalized.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation);

@@ -70,6 +70,7 @@ add_executable(BadgeSystem WIN32
     mainwindow_registration_ui.cpp
     mainwindow_badge_ui.cpp
     mainwindow_media.cpp
+    mainwindow_face.cpp
     studentdialog.h
     studentdialog.cpp
     studentimport.h
@@ -96,6 +97,17 @@ add_executable(BadgeSystem WIN32
 if(WIN32)
     target_sources(BadgeSystem PRIVATE app_icon.rc)
 endif()
+
+set_property(TARGET BadgeSystem APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/face_lookup.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-face-registration.ps1")
+add_custom_command(TARGET BadgeSystem POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BadgeSystem>/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/face_lookup.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-face-registration.ps1"
+        "$<TARGET_FILE_DIR:BadgeSystem>/tools/"
+    VERBATIM)
 
 target_link_libraries(BadgeSystem PRIVATE
     Qt6::Widgets
