@@ -255,6 +255,7 @@ void MainWindow::buildBadgePage()
             (BadgeElement element, const QRect &before, const QRect &after, bool finished) mutable {
             if (finished) {
                 dragging = false;
+                recordLayoutChange();
                 autoPreview();
                 updateTaskPreview();
                 return;
@@ -396,6 +397,7 @@ void MainWindow::buildBadgePage()
             m_chkBoard->blockSignals(true); m_chkBoard->setChecked(false); m_chkBoard->blockSignals(false);
             m_badgeSearchEdit->blockSignals(true); m_badgeSearchEdit->clear(); m_badgeSearchEdit->blockSignals(false);
             refreshFilters();
+            showTempStatus(QStringLiteral("胸卡筛选已清除"));
         });
         connect(m_browsePhotoBtn, &QPushButton::clicked, this, &MainWindow::onBrowsePhotoDir);
         connect(m_exportSelectedBtn, &QPushButton::clicked, this, &MainWindow::onExportSingle);
@@ -434,7 +436,10 @@ void MainWindow::buildBadgePage()
             }
         });
         connect(m_photoDirEdit, &QLineEdit::textChanged, this, [this]{ autoPreview(); });
-        auto onLayoutChg = [this]{ onLayoutChanged(); };
+        auto onLayoutChg = [this] {
+            onLayoutChanged();
+            recordLayoutChange();
+        };
         for (QSpinBox *s : {m_photoXEdit, m_photoYEdit, m_photoWEdit, m_photoHEdit,
              m_deptXEdit, m_deptYEdit, m_classXEdit, m_classYEdit,
              m_nameXEdit, m_nameYEdit, m_nameSizeEdit, m_deptSizeEdit, m_classSizeEdit}) {
@@ -448,6 +453,7 @@ void MainWindow::buildBadgePage()
         // 版面预览背景: 应用模式并刷新预览
         connect(m_bgModeCombo, QOverload<int>::of(&QComboBox::activated), this, [this]{
             m_maker.setBgMode(m_bgModeCombo->currentData().toInt());
+            recordLayoutChange();
             autoPreview();
             updateTaskPreview();
         });
@@ -456,6 +462,7 @@ void MainWindow::buildBadgePage()
             layout.bgX = 0; layout.bgY = 0;
             layout.bgW = layout.canvasW; layout.bgH = layout.canvasH;
             m_maker.setLayout(layout);
+            recordLayoutChange();
             m_badgePreview->setCanvasTransform(QRect(0, 0, layout.canvasW, layout.canvasH),
                                                QSize(layout.canvasW, layout.canvasH));
             autoPreview();

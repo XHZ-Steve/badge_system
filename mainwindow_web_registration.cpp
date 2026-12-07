@@ -273,6 +273,7 @@ void MainWindow::updateWebRegistration()
         }
         refreshPrintTasks();
         logOperation(webSource, task.name);
+        showTempStatus(QStringLiteral("已收到网页登记"));
         return reply(QStringLiteral("登记已提交，请到管理端确认付款。"), Code::Created);
     });
     if (!listener->listen(QHostAddress::AnyIPv4, webPort) || !server->bind(listener)) {
@@ -357,6 +358,7 @@ void MainWindow::confirmWebRegistrationPayment()
     }
     logOperation(QStringLiteral("确认网页登记付款"), task.name);
     refreshPrintTasks();
+    showTempStatus(QStringLiteral("网页登记付款状态已更新"));
 }
 
 void MainWindow::refreshPendingPayments()

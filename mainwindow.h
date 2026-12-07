@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QIcon>
 #include <QCache>
+#include <QJsonObject>
 #include <memory>
 #include "dbmanager.h"
 #include "badgemaker.h"
@@ -231,6 +232,8 @@ private:
     void updateStatus();
     void updateTabStatus();  // 按当前选项卡显示常驻状态栏信息(勾选数实时统计)
     void showTempStatus(const QString &msg); // 临时提示, 3秒后自动恢复常驻信息
+    void showPrintSettingsSaveResult(bool success);
+    bool m_reportDataRefresh = false;
     void logOperation(const QString &op, const QString &detail = QString());
     QVector<Student> selectedBadgeStudents() const;
     Student currentSelectedStudent() const;
@@ -241,6 +244,15 @@ private:
     void writeLastLayoutPreset(const QString &name) const;
     QJsonObject currentLayoutSettings(const QString &name = QString()) const;
     bool applyLayoutSettings(const QJsonObject &settings, QString *error = nullptr);
+    void restoreWorkingLayout();
+    void recordLayoutChange();
+    void applyContextUndo(bool redo);
+    void saveWorkingLayout();
+    QJsonObject m_layoutSnapshot;
+    QVector<QJsonObject> m_layoutUndo;
+    QVector<QJsonObject> m_layoutRedo;
+    QTimer m_layoutSaveTimer;
+    bool m_layoutSavePending = false;
     void recordTaskUndo(const QString &label,
                         const QVector<TaskProto::PrintTask> &before,
                         const QVector<TaskProto::PrintTask> &after,

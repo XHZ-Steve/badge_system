@@ -1,16 +1,12 @@
 #include "printpreviewdialog.h"
+#include "appsettingsfile.h"
 #include "badgeprintgeometry.h"
 
 #include <QComboBox>
-#include <QDir>
 #include <QDoubleSpinBox>
-#include <QFile>
-#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
@@ -19,7 +15,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
-#include <QStandardPaths>
+#include <QStatusBar>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -146,13 +142,19 @@ private:
 };
 
 PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStringList &names,
-                       QWidget *parent)
-        : QDialog(parent), m_images(images), m_names(names)
+                       QWidget *parent, const QString &settingsPath)
+        : QDialog(parent), m_settingsPath(settingsPath.isEmpty() ? AppSettingsFile::path() : settingsPath),
+          m_images(images), m_names(names)
     {
         setWindowTitle(QStringLiteral("打印预览 - A4 纸模拟"));
         setMinimumSize(720, 660);
 
-        auto *root = new QHBoxLayout(this);
+        auto *layout = new QVBoxLayout(this);
+        auto *root = new QHBoxLayout;
+        layout->addLayout(root, 1);
+        m_statusBar = new QStatusBar;
+        m_statusBar->setSizeGripEnabled(false);
+        layout->addWidget(m_statusBar);
 
         // 左侧: A4 预览区 (可滚动)
         auto *scroll = new QScrollArea;
@@ -203,7 +205,7 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         m_printerCombo = new QComboBox;
         QStringList printers = QPrinterInfo::availablePrinterNames();
         if (printers.isEmpty())
-            m_printerCombo->addItem(QStringLiteral("(未检测到打印机)"));
+            m_printerCombo->addItem(QStringLiteral("(未检测到打印机)"), false);
         else
             m_printerCombo->addItems(printers);
         m_copiesSpin = new QSpinBox;
@@ -236,19 +238,10 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         printerLay->addRow(QStringLiteral("份数:"), m_copiesSpin);
         panel->addWidget(printerBox);
 
-        // 读取上次使用的打印机
-        {
-            QString docDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-            QFile f(QDir(docDir).filePath(QStringLiteral("badge_system/app_settings.json")));
-            if (f.open(QIODevice::ReadOnly)) {
-                QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-                QString last = obj.value(QStringLiteral("last_printer")).toString();
-                if (!last.isEmpty()) {
-                    int idx = m_printerCombo->findText(last);
-                    if (idx >= 0) m_printerCombo->setCurrentIndex(idx);
-                }
-            }
-        }
+        const QJsonObject settings = AppSettingsFile::read(m_settingsPath);
+        const int printerIndex = m_printerCombo->findText(settings.value(QStringLiteral("last_printer")).toString());
+        if (printerIndex >= 0) m_printerCombo->setCurrentIndex(printerIndex);
+        m_copiesSpin->setValue(settings.value(QStringLiteral("last_print_copies")).toInt(1));
 
         // 提示
         auto *tip = new QLabel;
@@ -327,67 +320,78 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
             m_xSpin->setValue(cx);
             m_ySpin->setValue(qMax(5.0, m_preview->printableArea().top()));
         });
-        connect(printBtn, &QPushButton::clicked, this, [this]{
-            // 保存打印机选择 + 打印位置偏移量
-            QString docDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-            QString path = QDir(docDir).filePath(QStringLiteral("badge_system/app_settings.json"));
-            QJsonObject obj;
-            QFile fIn(path);
-            if (fIn.open(QIODevice::ReadOnly))
-                obj = QJsonDocument::fromJson(fIn.readAll()).object();
-            obj[QStringLiteral("last_printer")] = m_printerCombo->currentText();
-            obj[QStringLiteral("last_print_x")] = m_xSpin->value();
-            obj[QStringLiteral("last_print_y")] = m_ySpin->value();
-            obj[QStringLiteral("last_card_width")] = cardSizeMm().width();
-            obj[QStringLiteral("last_card_height")] = cardSizeMm().height();
-            QDir().mkpath(QFileInfo(path).absolutePath());
-            QFile fOut(path);
-            if (fOut.open(QIODevice::WriteOnly))
-                fOut.write(QJsonDocument(obj).toJson());
-            accept();
-        });
+        connect(printBtn, &QPushButton::clicked, this, &QDialog::accept);
         connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
 
         // 拖拽 → 回写 SpinBox
-        m_preview->setOffsetCallback([this, updateFit](qreal xMm, qreal yMm){
+        const QSizeF savedSize(settings.value(QStringLiteral("last_card_width")).toDouble(),
+                               settings.value(QStringLiteral("last_card_height")).toDouble());
+        if (savedSize.width() >= 10 && savedSize.height() >= 10) {
+            const int index = settings.value(QStringLiteral("last_card_custom")).toBool()
+                ? -1 : m_cardSizeCombo->findData(savedSize);
+            m_cardSizeCombo->setCurrentIndex(index >= 0 ? index : m_cardSizeCombo->count() - 1);
+            if (index < 0) {
+                m_cardWidth->setValue(savedSize.width());
+                m_cardHeight->setValue(savedSize.height());
+            }
+        }
+        selectSize();
+        m_xSpin->setValue(settings.value(QStringLiteral("last_print_x"))
+                              .toDouble((A4_W_MM - cardSizeMm().width()) / 2.0));
+        m_ySpin->setValue(settings.value(QStringLiteral("last_print_y")).toDouble(5.0));
+        syncPrinter();
+        showCard(0);
+
+        m_saveTimer.setSingleShot(true);
+        m_saveTimer.setInterval(450);
+        connect(&m_saveTimer, &QTimer::timeout, this, &PrintPreviewDialog::savePrintSettings);
+        const auto scheduleSave = [this] {
+            m_settingsChanged = true;
+            m_saveTimer.start();
+        };
+        for (auto *spin : {m_xSpin, m_ySpin, m_cardWidth, m_cardHeight})
+            connect(spin, &QDoubleSpinBox::valueChanged, this, scheduleSave);
+        for (auto *combo : {m_printerCombo, m_cardSizeCombo})
+            connect(combo, &QComboBox::currentIndexChanged, this, scheduleSave);
+        connect(m_copiesSpin, &QSpinBox::valueChanged, this, scheduleSave);
+        m_preview->setOffsetCallback([this, updateFit, scheduleSave](qreal xMm, qreal yMm){
             const QSignalBlocker x(m_xSpin), y(m_ySpin);
             m_xSpin->setValue(xMm);
             m_ySpin->setValue(yMm);
             m_preview->setOffsetMm(m_xSpin->value(), m_ySpin->value());
             updateFit();
+            scheduleSave();
         });
-
-        // 初始化: 读取上次保存的打印位置, 没有则用默认中置靠上
-        qreal defaultX = (A4_W_MM - cardSizeMm().width()) / 2.0;
-        qreal defaultY = 5.0;
-        {
-            QString docDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-            QFile f(QDir(docDir).filePath(QStringLiteral("badge_system/app_settings.json")));
-            if (f.open(QIODevice::ReadOnly)) {
-                QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-                const QSizeF saved(obj.value(QStringLiteral("last_card_width")).toDouble(),
-                                   obj.value(QStringLiteral("last_card_height")).toDouble());
-                if (saved.width() >= 10 && saved.height() >= 10) {
-                    const int index = m_cardSizeCombo->findData(saved);
-                    m_cardSizeCombo->setCurrentIndex(index >= 0 ? index : m_cardSizeCombo->count() - 1);
-                    if (index < 0) {
-                        m_cardWidth->setValue(saved.width());
-                        m_cardHeight->setValue(saved.height());
-                    }
-                    defaultX = (A4_W_MM - cardSizeMm().width()) / 2.0;
-                }
-                if (obj.contains(QStringLiteral("last_print_x")))
-                    defaultX = obj.value(QStringLiteral("last_print_x")).toDouble();
-                if (obj.contains(QStringLiteral("last_print_y")))
-                    defaultY = obj.value(QStringLiteral("last_print_y")).toDouble();
-            }
-        }
-        m_xSpin->setValue(defaultX);
-        m_ySpin->setValue(defaultY);
-        selectSize();
-        syncPrinter();
-        showCard(0);
     }
+
+void PrintPreviewDialog::savePrintSettings()
+{
+    if (!m_settingsChanged) return;
+    QJsonObject changes{
+        {QStringLiteral("last_print_x"), offsetXMm()},
+        {QStringLiteral("last_print_y"), offsetYMm()},
+        {QStringLiteral("last_card_width"), cardSizeMm().width()},
+        {QStringLiteral("last_card_height"), cardSizeMm().height()},
+        {QStringLiteral("last_card_custom"), !m_cardSizeCombo->currentData().isValid()},
+        {QStringLiteral("last_print_copies"), copies()},
+    };
+    if (!m_printerCombo->currentData().isValid())
+        changes.insert(QStringLiteral("last_printer"), printerName());
+    m_saveSucceeded = AppSettingsFile::update(m_settingsPath, changes);
+    m_statusBar->showMessage(m_saveSucceeded ? QStringLiteral("打印设置已自动保存")
+                                             : QStringLiteral("打印设置保存失败"), 3000);
+}
+
+void PrintPreviewDialog::done(int result)
+{
+    if (result == Accepted && !m_settingsChanged) m_settingsChanged = true;
+    if (m_saveTimer.isActive() || (m_settingsChanged && !m_saveSucceeded)) {
+        m_saveTimer.stop();
+        savePrintSettings();
+    }
+    if (m_settingsChanged) emit settingsSaveFinished(m_saveSucceeded);
+    QDialog::done(result);
+}
 
 void PrintPreviewDialog::showCard(int idx)
     {

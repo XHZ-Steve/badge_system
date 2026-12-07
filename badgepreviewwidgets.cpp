@@ -271,8 +271,13 @@ void BadgeTransformPreview::paintEvent(QPaintEvent *event)
 
 void BadgeTransformPreview::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() != Qt::LeftButton || pixmap().isNull()) {
+    if (event->button() != Qt::LeftButton) {
         QLabel::mousePressEvent(event); return;
+    }
+    setFocus(Qt::MouseFocusReason);
+    if (pixmap().isNull()) {
+        event->accept();
+        return;
     }
     auto handle = m_transformSelected ? hitTest(event->position()) : None;
     if (handle == None || handle == Move) {
@@ -288,13 +293,11 @@ void BadgeTransformPreview::mousePressEvent(QMouseEvent *event)
         m_transformSelected = false;
         m_activeHandle = None;
         unsetCursor();
-        clearFocus();
         update();
         event->accept();
         return;
     }
     m_transformSelected = true;
-    setFocus(Qt::MouseFocusReason);
     m_activeHandle = handle;
     update();
     m_dragStart = event->position(); m_dragOrigin = m_rect; event->accept();

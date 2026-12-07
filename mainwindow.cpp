@@ -178,6 +178,9 @@ static QString databasePathForRole(const QString &directory, int role)
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
+    m_statusResetTimer.setSingleShot(true);
+    m_statusResetTimer.setInterval(3000);
+    connect(&m_statusResetTimer, &QTimer::timeout, this, &MainWindow::updateTabStatus);
     resize(1240, 780);
     setWindowTitle(QStringLiteral("人员管理与胸卡制作 v2.4"));
     m_startedFromAutoStart = QCoreApplication::arguments().contains(QStringLiteral("--autostart"));
@@ -295,28 +298,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_personSearchTimer.setInterval(250);
     connect(&m_personSearchTimer, &QTimer::timeout, this, &MainWindow::onRefresh);
 
-    // 临时状态栏提示 3 秒后自动恢复当前页常驻信息
-    m_statusResetTimer.setSingleShot(true);
-    m_statusResetTimer.setInterval(3000);
-    connect(&m_statusResetTimer, &QTimer::timeout, this, &MainWindow::updateTabStatus);
-
     // 从机姓名搜索防抖
     m_regSearchTimer.setSingleShot(true);
     m_regSearchTimer.setInterval(250);
     connect(&m_regSearchTimer, &QTimer::timeout, this, &MainWindow::doRegSearch);
 
-    refreshLayoutPresets();
-    // 自动加载上次使用的版面方案 (若存在且在列表里)
-    {
-        QString last = readLastLayoutPreset();
-        if (!last.isEmpty()) {
-            int idx = m_layoutPresetCombo->findText(last);
-            if (idx >= 0) {
-                m_layoutPresetCombo->setCurrentIndex(idx);
-                onLoadLayoutPreset();
-            }
-        }
-    }
+    restoreWorkingLayout();
 
     // 应用已保存的外观设置 (主题 + Windows 窗口背景)
     applyTheme(m_themeMode);
@@ -492,6 +479,9 @@ void MainWindow::closeEvent(QCloseEvent *e)
     if (m_netServer) m_netServer->stop();
     if (m_netClient) m_netClient->disconnectFromServer();
     if (m_proofUploadServer) m_proofUploadServer->stop();
+    if (m_badgePreview && m_badgePreview->isDragging()) m_badgePreview->clearFocus();
+    m_layoutSaveTimer.stop();
+    saveWorkingLayout();
     saveSettings();
     logOperation(QStringLiteral("系统退出"));
     QMainWindow::closeEvent(e);
@@ -764,6 +754,7 @@ void MainWindow::updateStatus()
 // 按当前选项卡显示常驻状态栏信息(勾选数实时统计)
 void MainWindow::updateTabStatus()
 {
+    if (m_statusResetTimer.isActive()) return;
     statusBar()->clearMessage();
     const int idx = m_tabs ? m_tabs->currentIndex() : 0;
     if (idx == 0) {
@@ -777,18 +768,20 @@ void MainWindow::updateTabStatus()
         statusBar()->showMessage(QStringLiteral("胸卡制作: 当前列表 %1 人, 已勾选 %2 人")
                                      .arg(m_badgeTable->rowCount()).arg(checked));
     } else if (idx == m_tabIndexTask) {
-        int pending = 0;
-        auto tasks = m_db.printTasks();
+        int pending = 0, unpaid = 0;
+        const auto tasks = m_db.printTasks();
         for (const auto &t : tasks)
             if (t.status == QStringLiteral("待打印")) ++pending;
-        statusBar()->showMessage(QStringLiteral("打印任务: 共 %1 条, 待打印 %2 条 (走读/住宿可切换筛选)")
-                                     .arg(tasks.size()).arg(pending));
+            else if (t.status == QStringLiteral("待付款")) ++unpaid;
+        statusBar()->showMessage(QStringLiteral("待制作 %1 条 · 待付款 %2 条").arg(pending).arg(unpaid));
     } else if (idx == m_tabIndexReg) {
-        statusBar()->showMessage(QStringLiteral("登记：录入或导入学生信息并提交至管理端；连接后自动同步状态"));
-    } else if (idx == 4) {
-        statusBar()->showMessage(QStringLiteral("操作日志: 记录所有操作 (最多保留最近 5000 条)"));
-    } else if (idx == 5) {
-        statusBar()->showMessage(QStringLiteral("设置：主题 / 窗口背景 / 客户端角色设置"));
+        statusBar()->showMessage(QStringLiteral("登记"));
+    } else if (idx == m_tabIndexRegRecords) {
+        statusBar()->showMessage(QStringLiteral("登记记录"));
+    } else if (idx == m_tabIndexSettings) {
+        statusBar()->showMessage(QStringLiteral("设置"));
+    } else if (m_tabs && m_tabs->widget(idx) == m_logEdit) {
+        statusBar()->showMessage(QStringLiteral("操作日志"));
     }
 }
 
@@ -797,6 +790,11 @@ void MainWindow::showTempStatus(const QString &msg)
 {
     statusBar()->showMessage(msg);
     m_statusResetTimer.start();
+}
+
+void MainWindow::showPrintSettingsSaveResult(bool success)
+{
+    showTempStatus(success ? QStringLiteral("打印设置已自动保存") : QStringLiteral("打印设置保存失败"));
 }
 
 void MainWindow::buildUi()
@@ -861,10 +859,12 @@ void MainWindow::buildUi()
     makeMenuAction(fileMenu, QStringLiteral("退出"), QKeySequence::Quit, [this] { close(); });
 
     QMenu *editMenu = appMenuBar->addMenu(QStringLiteral("编辑"));
-    makeMenuAction(editMenu, QStringLiteral("撤销上一次本地操作"), QKeySequence::Undo,
-                   [this] { onUndoPersonnel(); });
-    makeMenuAction(editMenu, QStringLiteral("重做上一次本地操作"), QKeySequence::Redo,
-                   [this] { onRedoPersonnel(); });
+    auto *undoAction = makeMenuAction(editMenu, QStringLiteral("撤销"), {},
+                                     [this] { applyContextUndo(false); });
+    undoAction->setShortcuts(QKeySequence::Undo);
+    auto *redoAction = makeMenuAction(editMenu, QStringLiteral("重做"), {},
+                                     [this] { applyContextUndo(true); });
+    redoAction->setShortcuts(QKeySequence::Redo);
     editMenu->addSeparator();
     makeMenuAction(editMenu, QStringLiteral("添加人员…"), QKeySequence(QStringLiteral("Ctrl+N")),
                    requireManagement([this] { onAdd(); }));
@@ -878,7 +878,12 @@ void MainWindow::buildUi()
 
     QMenu *viewAppMenu = appMenuBar->addMenu(QStringLiteral("视图"));
     makeMenuAction(viewAppMenu, QStringLiteral("刷新当前数据"), QKeySequence::Refresh,
-                   requireManagement([this] { onRefresh(); }));
+                   requireManagement([this] {
+                       m_reportDataRefresh = true;
+                       onRefresh();
+                       refreshFilters();
+                       refreshPrintTasks();
+                   }));
     makeMenuAction(viewAppMenu, QStringLiteral("聚焦搜索框"), QKeySequence::Find, [this] {
         if (m_tabs->currentIndex() == 0 && m_searchEdit) m_searchEdit->setFocus();
         else if (m_tabs->currentIndex() == 1 && m_badgeSearchEdit) m_badgeSearchEdit->setFocus();
@@ -952,7 +957,6 @@ void MainWindow::buildUi()
         if (index == m_tabIndexTask) updateTaskPreview();
         m_tabs->update();
         QTimer::singleShot(0, this, [this]{ m_tabs->update(); update(); });
-        m_statusResetTimer.stop(); // 取消未决的临时提示恢复
         updateTabStatus();
     });
 }
@@ -1253,6 +1257,7 @@ void MainWindow::onBrowsePhotoDir()
     if (!d.isEmpty()) {
         m_photoDirEdit->setText(d);
         logOperation(QStringLiteral("设置照片目录"), d);
+        showTempStatus(QStringLiteral("照片目录已更新"));
     }
 }
 
@@ -1578,6 +1583,7 @@ void MainWindow::onPrint()
 
     // 弹出 A4 打印预览二级界面, 用户可拖拽调整位置 + 选择打印机
     PrintPreviewDialog dlg(images, names, this);
+    connect(&dlg, &PrintPreviewDialog::settingsSaveFinished, this, &MainWindow::showPrintSettingsSaveResult);
     if (dlg.exec() != QDialog::Accepted) return;
 
     // 使用用户在预览中设置的偏移量和打印机
@@ -2647,6 +2653,7 @@ void MainWindow::onPrintSelectedTasks()
 
     // A4 打印预览 (位置/打印机/份数)
     PrintPreviewDialog dlg(images, names, this);
+    connect(&dlg, &PrintPreviewDialog::settingsSaveFinished, this, &MainWindow::showPrintSettingsSaveResult);
     if (dlg.exec() != QDialog::Accepted) return;
 
     QString err;
@@ -2851,6 +2858,9 @@ void MainWindow::onDeleteTasks()
     for (const auto &t : std::as_const(deleted)) deleteManagedProofImage(t.proofPath);
     refreshPrintTasks();
     logOperation(QStringLiteral("删除打印任务"), QStringLiteral("%1 个").arg(tasks.size()));
+    showTempStatus(deleted.size() == tasks.size()
+        ? QStringLiteral("已删除 %1 个打印任务").arg(deleted.size())
+        : QStringLiteral("已删除 %1 个打印任务，%2 个删除失败").arg(deleted.size()).arg(tasks.size() - deleted.size()));
 }
 
 void MainWindow::markTasksFinished(const QVector<TaskProto::PrintTask> &tasks, bool pushSlave)

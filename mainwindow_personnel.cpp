@@ -53,6 +53,8 @@ void MainWindow::onRefresh()
                 watcher->deleteLater();
                 if (gen != m_personGeneration) return;
                 fillPersonnelTable(list);
+                if (std::exchange(m_reportDataRefresh, false))
+                    showTempStatus(QStringLiteral("数据已刷新"));
             });
     watcher->setFuture(QtConcurrent::run([dbPath, keyword, dept, gender, boarding]() {
         return DbManager::queryBackgroundFiltered(dbPath, keyword, QString(), dept, gender, boarding);
@@ -179,6 +181,9 @@ void MainWindow::onAdd()
         onRefresh();
         refreshFilters();
         logOperation(QStringLiteral("添加学生"), QStringLiteral("%1 %2 %3").arg(s.department, s.className, s.name));
+        showTempStatus(QStringLiteral("已添加人员"));
+    } else {
+        showTempStatus(QStringLiteral("添加人员失败：%1").arg(m_db.lastError()));
     }
 }
 
@@ -228,6 +233,8 @@ void MainWindow::onDelete()
         QMessageBox::warning(this, QStringLiteral("部分删除失败"),
                              QStringLiteral("已删除 %1 人，%2 人删除失败：%3")
                                  .arg(removed).arg(checkedIds.size() - removed).arg(m_db.lastError()));
+    else
+        showTempStatus(QStringLiteral("已删除 %1 名人员").arg(removed));
 }
 
 void MainWindow::onBatchDelete()
@@ -427,6 +434,9 @@ void MainWindow::editStudentById(int id, int focusField)
         refreshBadgeList();
         logOperation(QStringLiteral("编辑学生"),
                      QStringLiteral("id=%1 -> %2 %3 %4").arg(id).arg(s.department, s.className, s.name));
+        showTempStatus(QStringLiteral("人员资料已更新"));
+    } else {
+        showTempStatus(QStringLiteral("人员资料更新失败：%1").arg(m_db.lastError()));
     }
 }
 

@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "appsettingsfile.h"
+#include "badgepreviewwidgets.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -28,31 +30,82 @@ static QString layoutPresetsPath()
     return QDir(docDir).filePath(QStringLiteral("badge_system/layout_presets.json"));
 }
 
-static QString appSettingsPath()
-{
-    QString docDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    return QDir(docDir).filePath(QStringLiteral("badge_system/app_settings.json"));
-}
-
 QString MainWindow::readLastLayoutPreset() const
 {
-    QFile f(appSettingsPath());
-    if (!f.open(QIODevice::ReadOnly)) return QString();
-    QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-    return obj.value(QStringLiteral("last_layout_preset")).toString();
+    return AppSettingsFile::read(AppSettingsFile::path()).value(QStringLiteral("last_layout_preset")).toString();
 }
 
 void MainWindow::writeLastLayoutPreset(const QString &name) const
 {
-    QJsonObject obj;
-    QFile fIn(appSettingsPath());
-    if (fIn.open(QIODevice::ReadOnly))
-        obj = QJsonDocument::fromJson(fIn.readAll()).object();
-    obj[QStringLiteral("last_layout_preset")] = name;
-    QDir().mkpath(QFileInfo(appSettingsPath()).absolutePath());
-    QFile fOut(appSettingsPath());
-    if (fOut.open(QIODevice::WriteOnly))
-        fOut.write(QJsonDocument(obj).toJson());
+    AppSettingsFile::update(AppSettingsFile::path(), {{QStringLiteral("last_layout_preset"), name}});
+}
+
+void MainWindow::restoreWorkingLayout()
+{
+    refreshLayoutPresets();
+    const QJsonObject settings = AppSettingsFile::read(AppSettingsFile::path());
+    const int preset = m_layoutPresetCombo->findText(settings.value(QStringLiteral("last_layout_preset")).toString());
+    if (preset >= 0) m_layoutPresetCombo->setCurrentIndex(preset);
+    if (!applyLayoutSettings(settings.value(QStringLiteral("working_badge_layout")).toObject()) && preset >= 0)
+        onLoadLayoutPreset();
+    m_layoutSnapshot = currentLayoutSettings();
+
+    m_layoutSaveTimer.setSingleShot(true);
+    m_layoutSaveTimer.setInterval(450);
+    connect(&m_layoutSaveTimer, &QTimer::timeout, this, &MainWindow::saveWorkingLayout);
+}
+
+void MainWindow::recordLayoutChange()
+{
+    const QJsonObject next = currentLayoutSettings();
+    if (m_layoutSnapshot.isEmpty() || next == m_layoutSnapshot) return;
+    constexpr int maxHistory = 100;
+    if (m_layoutUndo.size() >= maxHistory) m_layoutUndo.removeFirst();
+    m_layoutUndo.append(m_layoutSnapshot);
+    m_layoutRedo.clear();
+    m_layoutSnapshot = next;
+    m_layoutSavePending = true;
+    m_layoutSaveTimer.start();
+}
+
+void MainWindow::applyContextUndo(bool redo)
+{
+    if (!m_badgePreview || !m_badgePreview->hasFocus()) {
+        if (redo) onRedoPersonnel();
+        else onUndoPersonnel();
+        return;
+    }
+    if (m_badgePreview->isDragging()) return;
+    auto &from = redo ? m_layoutRedo : m_layoutUndo;
+    auto &to = redo ? m_layoutUndo : m_layoutRedo;
+    if (from.isEmpty()) {
+        showTempStatus(redo ? QStringLiteral("没有可重做的画布变更") : QStringLiteral("没有可撤销的画布变更"));
+        return;
+    }
+
+    const QJsonObject next = from.constLast();
+    if (!applyLayoutSettings(next)) {
+        showTempStatus(QStringLiteral("无法恢复画布版面"));
+        return;
+    }
+    from.removeLast();
+    to.append(m_layoutSnapshot);
+    m_layoutSnapshot = currentLayoutSettings();
+    m_layoutSavePending = true;
+    m_layoutSaveTimer.start();
+    showTempStatus(redo ? QStringLiteral("已重做画布变更") : QStringLiteral("已撤销画布变更"));
+}
+
+void MainWindow::saveWorkingLayout()
+{
+    if (!m_layoutSavePending || qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH")) return;
+    m_layoutSavePending = !AppSettingsFile::update(AppSettingsFile::path(), {
+        {QStringLiteral("working_badge_layout"), m_layoutSnapshot}
+    });
+    if (m_layoutSavePending)
+        showTempStatus(QStringLiteral("胸卡版面自动保存失败"));
+    else if (!m_statusResetTimer.isActive())
+        showTempStatus(QStringLiteral("胸卡版面已自动保存"));
 }
 
 void MainWindow::refreshLayoutPresets()
@@ -100,8 +153,7 @@ QJsonObject MainWindow::currentLayoutSettings(const QString &name) const
     obj[QStringLiteral("fontFamily")] = layout.fontFamily;
     obj[QStringLiteral("textColor")] = layout.textColor.name(QColor::HexArgb);
     obj[QStringLiteral("bgColor")] = layout.bgColor.name(QColor::HexArgb);
-    obj[QStringLiteral("bgMode")] = m_bgModeCombo ? m_bgModeCombo->currentData().toInt()
-                                                   : m_maker.bgMode();
+    obj[QStringLiteral("bgMode")] = m_maker.bgMode();
     return obj;
 }
 
@@ -204,15 +256,17 @@ void MainWindow::onSaveLayoutPreset()
     if (!found) presets.append(obj);
 
     QDir().mkpath(QFileInfo(layoutPresetsPath()).absolutePath());
-    QFile f2(layoutPresetsPath());
-    if (f2.open(QIODevice::WriteOnly)) {
-        f2.write(QJsonDocument(presets).toJson());
-        f2.close();
+    const QByteArray data = QJsonDocument(presets).toJson();
+    QSaveFile output(layoutPresetsPath());
+    if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit()) {
+        showTempStatus(QStringLiteral("版面方案保存失败"));
+        return;
     }
     refreshLayoutPresets();
     m_layoutPresetCombo->setCurrentText(name);
     writeLastLayoutPreset(name);
     logOperation(QStringLiteral("保存版面方案"), name);
+    showTempStatus(QStringLiteral("版面方案已保存"));
 }
 
 void MainWindow::onLoadLayoutPreset()
@@ -234,8 +288,12 @@ void MainWindow::onLoadLayoutPreset()
         QMessageBox::warning(this, QStringLiteral("加载版面方案失败"), error);
         return;
     }
-    writeLastLayoutPreset(name);
-    logOperation(QStringLiteral("加载版面方案"), name);
+    if (!m_layoutSnapshot.isEmpty()) {
+        recordLayoutChange();
+        writeLastLayoutPreset(name);
+        logOperation(QStringLiteral("加载版面方案"), name);
+        showTempStatus(QStringLiteral("已加载版面方案"));
+    }
 }
 
 void MainWindow::onDeleteLayoutPreset()
@@ -251,12 +309,18 @@ void MainWindow::onDeleteLayoutPreset()
     for (const QJsonValue &v : presets)
         if (v.toObject().value("name").toString() != name) newArr.append(v);
 
-    QFile f2(layoutPresetsPath());
-    if (f2.open(QIODevice::WriteOnly)) { f2.write(QJsonDocument(newArr).toJson()); f2.close(); }
+    f.close();
+    const QByteArray data = QJsonDocument(newArr).toJson();
+    QSaveFile output(layoutPresetsPath());
+    if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit()) {
+        showTempStatus(QStringLiteral("版面方案删除失败"));
+        return;
+    }
     refreshLayoutPresets();
     // 如果删掉的就是上次记住的方案, 清空记忆
     if (readLastLayoutPreset() == name) writeLastLayoutPreset(QString());
     logOperation(QStringLiteral("删除版面方案"), name);
+    showTempStatus(QStringLiteral("版面方案已删除"));
 }
 
 void MainWindow::onExportLayoutCode()
@@ -288,14 +352,17 @@ void MainWindow::onExportLayoutCode()
     auto *copyButton = buttons->addButton(QStringLiteral("复制版面码"), QDialogButtonBox::ActionRole);
     auto *closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::AcceptRole);
     layout->addWidget(buttons);
-    connect(copyButton, &QPushButton::clicked, &dialog, [code, codeEdit]() {
+    bool copied = false;
+    connect(copyButton, &QPushButton::clicked, &dialog, [code, codeEdit, &copied]() {
         QApplication::clipboard()->setText(code);
         codeEdit->selectAll();
+        copied = true;
     });
     connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
     dialog.exec();
     logOperation(QStringLiteral("导出版面码"),
                  QStringLiteral("版本=1 字符数=%1").arg(code.size()));
+    if (copied) showTempStatus(QStringLiteral("版面码已复制"));
 }
 
 void MainWindow::onImportLayoutCode()
@@ -330,7 +397,7 @@ void MainWindow::onImportLayoutCode()
         QMessageBox::warning(this, QStringLiteral("导入版面码失败"), error);
         return;
     }
+    recordLayoutChange();
     logOperation(QStringLiteral("导入版面码"), QStringLiteral("版本=1"));
-    QMessageBox::information(this, QStringLiteral("导入版面码"),
-                             QStringLiteral("版面码已应用。需要长期保留时，可点击“保存方案”。"));
+    showTempStatus(QStringLiteral("版面码已应用"));
 }

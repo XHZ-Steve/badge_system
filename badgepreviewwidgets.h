@@ -41,6 +41,7 @@ public:
     void setCanvasElements(const QList<BadgeElementBounds> &elements, const QSize &canvas);
     void setTransformCallback(std::function<void(const QRect &)> callback);
     void setElementCallback(std::function<void(BadgeElement, const QRect &, const QRect &, bool)> callback);
+    bool isDragging() const { return m_activeHandle != None; }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
