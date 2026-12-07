@@ -1245,6 +1245,7 @@ void MainWindow::doAutoPreview()
         maker.setLayout(L);
         maker.setBgMode(bgMode);
         BadgePreviewImage preview;
+        preview.layoutCoordinates = QSize(L.canvasW, L.canvasH);
         preview.image = maker.makeBadge(s, photoDir, true, true, &preview.elements);
         return preview;
     }));
@@ -1326,6 +1327,7 @@ void MainWindow::loadBadgePreview(const Student &s)
 {
     // 同步合成(用户主动点击"预览选中"时), 显示逻辑与异步预览共用
     BadgePreviewImage preview;
+    preview.layoutCoordinates = QSize(m_maker.layout().canvasW, m_maker.layout().canvasH);
     preview.image = m_maker.makeBadge(s, m_photoDirEdit->text().trimmed(), true, true, &preview.elements);
     showBadgePreview(preview);
 }
@@ -1358,7 +1360,7 @@ void MainWindow::showBadgePreview(const BadgePreviewImage &preview)
     m_badgePreviewSource = preview.image;
     refreshBadgePreviewZoom();
     if (m_badgeZoomOverlay) m_badgeZoomOverlay->bringToFront();
-    m_badgePreview->setCanvasElements(preview.elements, preview.image.size());
+    m_badgePreview->setCanvasElements(preview.elements, preview.layoutCoordinates);
 }
 
 void MainWindow::refreshBadgePreviewZoom()
@@ -1582,7 +1584,7 @@ void MainWindow::onPrint()
     }
 
     // 弹出 A4 打印预览二级界面, 用户可拖拽调整位置 + 选择打印机
-    PrintPreviewDialog dlg(images, names, this);
+    PrintPreviewDialog dlg(images, names, m_maker.layout().cardSizeMm, this);
     connect(&dlg, &PrintPreviewDialog::settingsSaveFinished, this, &MainWindow::showPrintSettingsSaveResult);
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -2652,7 +2654,7 @@ void MainWindow::onPrintSelectedTasks()
     }
 
     // A4 打印预览 (位置/打印机/份数)
-    PrintPreviewDialog dlg(images, names, this);
+    PrintPreviewDialog dlg(images, names, m_maker.layout().cardSizeMm, this);
     connect(&dlg, &PrintPreviewDialog::settingsSaveFinished, this, &MainWindow::showPrintSettingsSaveResult);
     if (dlg.exec() != QDialog::Accepted) return;
 

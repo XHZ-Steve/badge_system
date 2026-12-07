@@ -5,17 +5,15 @@
 #include <QPainter>
 #include <QString>
 #include <QVector>
+#include "badgecardsize.h"
 #include "student.h"
 
 struct BadgeLayout {
+    QSizeF cardSizeMm = BadgeCardSize::defaultSize();
+
+    // 版面元素的坐标基准，独立于扫描图和输出分辨率。
     int canvasW = 837;
     int canvasH = 1241;
-
-    // 仅用于版面预览的背景自由变换区域；默认铺满画布。
-    int bgX = 0;
-    int bgY = 0;
-    int bgW = 837;
-    int bgH = 1241;
 
     // 照片位置
     int photoX = 268;
@@ -62,6 +60,7 @@ struct BadgeElementBounds {
 struct BadgePreviewImage {
     QImage image;
     QList<BadgeElementBounds> elements;
+    QSize layoutCoordinates;
 };
 
 class BadgeMaker

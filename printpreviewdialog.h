@@ -18,7 +18,7 @@ class PrintPreviewDialog : public QDialog
     Q_OBJECT
 public:
     PrintPreviewDialog(const QVector<QImage> &images, const QStringList &names,
-                       QWidget *parent = nullptr, const QString &settingsPath = {});
+                       const QSizeF &cardSize, QWidget *parent = nullptr, const QString &settingsPath = {});
 
     qreal offsetXMm() const;
     qreal offsetYMm() const;
@@ -41,12 +41,10 @@ private:
     QDoubleSpinBox *m_xSpin;
     QDoubleSpinBox *m_ySpin;
     QComboBox *m_printerCombo;
-    QComboBox *m_cardSizeCombo;
-    QDoubleSpinBox *m_cardWidth;
-    QDoubleSpinBox *m_cardHeight;
     QSpinBox *m_copiesSpin;
     QLabel *m_nameLabel;
     QStatusBar *m_statusBar;
+    QSizeF m_cardSize;
     QString m_settingsPath;
     QTimer m_saveTimer;
     bool m_settingsChanged = false;

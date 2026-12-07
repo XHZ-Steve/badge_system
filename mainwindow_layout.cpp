@@ -6,6 +6,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -44,6 +45,14 @@ void MainWindow::restoreWorkingLayout()
 {
     refreshLayoutPresets();
     const QJsonObject settings = AppSettingsFile::read(AppSettingsFile::path());
+    const QSizeF legacySize(settings.value(QStringLiteral("last_card_width")).toDouble(),
+                            settings.value(QStringLiteral("last_card_height")).toDouble());
+    if (BadgeCardSize::isValid(legacySize)) {
+        BadgeLayout layout = m_maker.layout();
+        layout.cardSizeMm = legacySize;
+        m_maker.setLayout(layout);
+        syncCardSizeControls(legacySize, settings.value(QStringLiteral("last_card_custom")).toBool());
+    }
     const int preset = m_layoutPresetCombo->findText(settings.value(QStringLiteral("last_layout_preset")).toString());
     if (preset >= 0) m_layoutPresetCombo->setCurrentIndex(preset);
     if (!applyLayoutSettings(settings.value(QStringLiteral("working_badge_layout")).toObject()) && preset >= 0)
@@ -53,6 +62,19 @@ void MainWindow::restoreWorkingLayout()
     m_layoutSaveTimer.setSingleShot(true);
     m_layoutSaveTimer.setInterval(450);
     connect(&m_layoutSaveTimer, &QTimer::timeout, this, &MainWindow::saveWorkingLayout);
+}
+
+void MainWindow::syncCardSizeControls(const QSizeF &size, bool custom)
+{
+    const QSignalBlocker presetBlock(m_cardSizeCombo), widthBlock(m_cardWidthEdit), heightBlock(m_cardHeightEdit);
+    const int preset = custom ? -1 : m_cardSizeCombo->findData(size);
+    m_cardSizeCombo->setCurrentIndex(preset >= 0 ? preset : m_cardSizeCombo->count() - 1);
+    m_cardWidthEdit->setValue(size.width());
+    m_cardHeightEdit->setValue(size.height());
+    m_cardWidthEdit->setReadOnly(preset >= 0);
+    m_cardHeightEdit->setReadOnly(preset >= 0);
+    m_cardWidthEdit->setButtonSymbols(preset >= 0 ? QAbstractSpinBox::NoButtons : QAbstractSpinBox::UpDownArrows);
+    m_cardHeightEdit->setButtonSymbols(m_cardWidthEdit->buttonSymbols());
 }
 
 void MainWindow::recordLayoutChange()
@@ -139,10 +161,9 @@ QJsonObject MainWindow::currentLayoutSettings(const QString &name) const
     obj[QStringLiteral("nameSize")] = m_nameSizeEdit->value();
     obj[QStringLiteral("deptSize")] = m_deptSizeEdit->value();
     obj[QStringLiteral("classSize")] = layout.classSize;
-    obj[QStringLiteral("bgX")] = layout.bgX;
-    obj[QStringLiteral("bgY")] = layout.bgY;
-    obj[QStringLiteral("bgW")] = layout.bgW;
-    obj[QStringLiteral("bgH")] = layout.bgH;
+    obj[QStringLiteral("cardWidthMm")] = layout.cardSizeMm.width();
+    obj[QStringLiteral("cardHeightMm")] = layout.cardSizeMm.height();
+    obj[QStringLiteral("cardCustom")] = !m_cardSizeCombo->currentData().isValid();
     obj[QStringLiteral("canvasW")] = layout.canvasW;
     obj[QStringLiteral("canvasH")] = layout.canvasH;
     obj[QStringLiteral("genderY")] = layout.genderY;
@@ -171,14 +192,24 @@ bool MainWindow::applyLayoutSettings(const QJsonObject &obj, QString *error)
             return false;
         }
     }
-    const int canvasW = obj.value(QStringLiteral("canvasW")).toInt(m_maker.layout().canvasW);
-    const int canvasH = obj.value(QStringLiteral("canvasH")).toInt(m_maker.layout().canvasH);
-    const int bgW = obj.value(QStringLiteral("bgW")).toInt(canvasW);
-    const int bgH = obj.value(QStringLiteral("bgH")).toInt(canvasH);
-    if (canvasW < 100 || canvasW > 10000 || canvasH < 100 || canvasH > 10000
-        || bgW < 1 || bgW > 20000 || bgH < 1 || bgH > 20000) {
-        if (error) *error = QStringLiteral("版面码中的画布或背景尺寸超出有效范围。");
+    const BadgeLayout defaults;
+    const int canvasW = obj.value(QStringLiteral("canvasW")).toInt(defaults.canvasW);
+    const int canvasH = obj.value(QStringLiteral("canvasH")).toInt(defaults.canvasH);
+    if (canvasW < 100 || canvasW > 10000 || canvasH < 100 || canvasH > 10000) {
+        if (error) *error = QStringLiteral("版面码中的画布尺寸超出有效范围。");
         return false;
+    }
+    BadgeLayout layout = m_maker.layout();
+    const QJsonValue width = obj.value(QStringLiteral("cardWidthMm"));
+    const QJsonValue height = obj.value(QStringLiteral("cardHeightMm"));
+    if (!width.isUndefined() || !height.isUndefined()) {
+        const QSizeF cardSize(width.toDouble(), height.toDouble());
+        if (!BadgeCardSize::isValid(cardSize)) {
+            if (error) *error = QStringLiteral("版面码中的卡片尺寸超出有效范围。");
+            return false;
+        }
+        syncCardSizeControls(cardSize, obj.value(QStringLiteral("cardCustom")).toBool());
+        layout.cardSizeMm = QSizeF(m_cardWidthEdit->value(), m_cardHeightEdit->value());
     }
 
     auto spin = [&obj](QSpinBox *widget, const char *key) {
@@ -192,11 +223,7 @@ bool MainWindow::applyLayoutSettings(const QJsonObject &obj, QString *error)
     spin(m_nameXEdit, "nameX"); spin(m_nameYEdit, "nameY");
     spin(m_nameSizeEdit, "nameSize"); spin(m_deptSizeEdit, "deptSize");
 
-    BadgeLayout layout = m_maker.layout();
     layout.canvasW = canvasW; layout.canvasH = canvasH;
-    layout.bgX = obj.value(QStringLiteral("bgX")).toInt(0);
-    layout.bgY = obj.value(QStringLiteral("bgY")).toInt(0);
-    layout.bgW = bgW; layout.bgH = bgH;
     {
         const QSignalBlocker blocker(m_classSizeEdit);
         m_classSizeEdit->setValue(obj.value(QStringLiteral("classSize")).toInt(m_deptSizeEdit->value()));

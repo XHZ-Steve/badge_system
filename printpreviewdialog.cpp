@@ -1,5 +1,6 @@
 #include "printpreviewdialog.h"
 #include "appsettingsfile.h"
+#include "badgecardsize.h"
 #include "badgeprintgeometry.h"
 
 #include <QComboBox>
@@ -30,8 +31,8 @@ constexpr qreal PREVIEW_SCALE = 2.0;
 // ---- A4 纸预览区 (可拖拽胸卡) ----
 class PrintPreviewWidget : public QWidget {
 public:
-    explicit PrintPreviewWidget(QWidget *parent = nullptr)
-        : QWidget(parent)
+    explicit PrintPreviewWidget(const QSizeF &cardSize)
+        : m_cardSize(cardSize)
     {
         setFixedSize(int(A4_W_MM * PREVIEW_SCALE), int(A4_H_MM * PREVIEW_SCALE));
         setMouseTracking(true);
@@ -41,7 +42,6 @@ public:
     }
 
     void setCardImage(const QImage &img) { m_cardImage = img; update(); }
-    void setCardSize(const QSizeF &size) { m_cardSize = size; update(); }
     void setPrintableArea(const QRectF &area) { m_printable = area; update(); }
     QRectF printableArea() const { return m_printable; }
 
@@ -132,7 +132,7 @@ protected:
 
 private:
     QImage m_cardImage;
-    QSizeF m_cardSize = BadgePrintGeometry::defaultSize();
+    QSizeF m_cardSize;
     QRectF m_printable;
     qreal m_xMm = 0, m_yMm = 0;
     QPointF m_dragStart;
@@ -142,8 +142,9 @@ private:
 };
 
 PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStringList &names,
-                       QWidget *parent, const QString &settingsPath)
-        : QDialog(parent), m_settingsPath(settingsPath.isEmpty() ? AppSettingsFile::path() : settingsPath),
+                       const QSizeF &cardSize, QWidget *parent, const QString &settingsPath)
+        : QDialog(parent), m_cardSize(BadgeCardSize::isValid(cardSize) ? cardSize : BadgeCardSize::defaultSize()),
+          m_settingsPath(settingsPath.isEmpty() ? AppSettingsFile::path() : settingsPath),
           m_images(images), m_names(names)
     {
         setWindowTitle(QStringLiteral("打印预览 - A4 纸模拟"));
@@ -159,7 +160,7 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         // 左侧: A4 预览区 (可滚动)
         auto *scroll = new QScrollArea;
         scroll->setWidgetResizable(true);
-        m_preview = new PrintPreviewWidget;
+        m_preview = new PrintPreviewWidget(m_cardSize);
         scroll->setWidget(m_preview);
         scroll->setMinimumWidth(440);
         root->addWidget(scroll, 1);
@@ -185,11 +186,11 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         auto *posBox = new QGroupBox(QStringLiteral("打印位置 (mm)"));
         auto *posLay = new QFormLayout(posBox);
         m_xSpin = new QDoubleSpinBox;
-        m_xSpin->setRange(0.0, A4_W_MM - BadgePrintGeometry::defaultSize().width());
+        m_xSpin->setRange(0.0, A4_W_MM - m_cardSize.width());
         m_xSpin->setDecimals(2);
         m_xSpin->setSuffix(QStringLiteral(" mm"));
         m_ySpin = new QDoubleSpinBox;
-        m_ySpin->setRange(0.0, A4_H_MM - BadgePrintGeometry::defaultSize().height());
+        m_ySpin->setRange(0.0, A4_H_MM - m_cardSize.height());
         m_ySpin->setDecimals(2);
         m_ySpin->setSuffix(QStringLiteral(" mm"));
         posLay->addRow(QStringLiteral("X 偏移:"), m_xSpin);
@@ -212,29 +213,8 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         m_copiesSpin->setRange(1, 999);
         m_copiesSpin->setValue(1);
         printerLay->addRow(QStringLiteral("打印机:"), m_printerCombo);
-        m_cardSizeCombo = new QComboBox;
-        m_cardSizeCombo->setObjectName(QStringLiteral("printCardSize"));
-        m_cardSizeCombo->addItem(QStringLiteral("原版 70.1 × 105.1 mm"), BadgePrintGeometry::defaultSize());
-        m_cardSizeCombo->addItem(QStringLiteral("CR80 竖版 54 × 85.6 mm"), QSizeF(54, 85.6));
-        m_cardSizeCombo->addItem(QStringLiteral("CR80 横版 85.6 × 54 mm"), QSizeF(85.6, 54));
-        m_cardSizeCombo->addItem(QStringLiteral("胸卡 70 × 100 mm"), QSizeF(70, 100));
-        m_cardSizeCombo->addItem(QStringLiteral("胸卡 90 × 120 mm"), QSizeF(90, 120));
-        m_cardSizeCombo->addItem(QStringLiteral("自定义"));
-        printerLay->addRow(QStringLiteral("卡片尺寸:"), m_cardSizeCombo);
-        m_cardWidth = new QDoubleSpinBox;
-        m_cardHeight = new QDoubleSpinBox;
-        m_cardWidth->setObjectName(QStringLiteral("printCardWidth"));
-        m_cardHeight->setObjectName(QStringLiteral("printCardHeight"));
-        for (auto *dimension : {m_cardWidth, m_cardHeight}) {
-            dimension->setDecimals(2);
-            dimension->setSuffix(QStringLiteral(" mm"));
-        }
-        m_cardWidth->setRange(10, A4_W_MM);
-        m_cardHeight->setRange(10, A4_H_MM);
-        m_cardWidth->setValue(BadgePrintGeometry::defaultSize().width());
-        m_cardHeight->setValue(BadgePrintGeometry::defaultSize().height());
-        printerLay->addRow(QStringLiteral("宽度:"), m_cardWidth);
-        printerLay->addRow(QStringLiteral("高度:"), m_cardHeight);
+        printerLay->addRow(QStringLiteral("卡片尺寸:"), new QLabel(QStringLiteral("%1 × %2 mm")
+            .arg(m_cardSize.width()).arg(m_cardSize.height())));
         printerLay->addRow(QStringLiteral("份数:"), m_copiesSpin);
         panel->addWidget(printerBox);
 
@@ -262,7 +242,7 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
             const bool fits = printable.adjusted(-0.05, -0.05, 0.05, 0.05).contains(card);
             printBtn->setEnabled(fits);
             tip->setText(!printable.isValid() ? QStringLiteral("未检测到可用的打印区域")
-                : !fits ? QStringLiteral("卡片超出虚线范围，请调整尺寸或位置。")
+                : !fits ? QStringLiteral("卡片超出虚线范围。请调整位置，或返回版面设置修改尺寸。")
                         : QString());
             tip->setVisible(!tip->text().isEmpty());
         };
@@ -280,28 +260,6 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
             [this, updateFit](double v){ m_preview->setOffsetMm(v, m_ySpin->value()); updateFit(); });
         connect(m_ySpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [this, updateFit](double v){ m_preview->setOffsetMm(m_xSpin->value(), v); updateFit(); });
-        const auto syncSize = [this, updateFit] {
-            const auto size = cardSizeMm();
-            m_preview->setCardSize(size);
-            m_xSpin->setMaximum(A4_W_MM - size.width());
-            m_ySpin->setMaximum(A4_H_MM - size.height());
-            m_preview->setOffsetMm(m_xSpin->value(), m_ySpin->value());
-            updateFit();
-        };
-        const auto selectSize = [this, syncSize] {
-            const auto size = m_cardSizeCombo->currentData().toSizeF();
-            m_cardWidth->setEnabled(!size.isValid());
-            m_cardHeight->setEnabled(!size.isValid());
-            if (size.isValid()) {
-                const QSignalBlocker width(m_cardWidth), height(m_cardHeight);
-                m_cardWidth->setValue(size.width());
-                m_cardHeight->setValue(size.height());
-            }
-            syncSize();
-        };
-        connect(m_cardSizeCombo, &QComboBox::currentIndexChanged, this, selectSize);
-        connect(m_cardWidth, &QDoubleSpinBox::valueChanged, this, syncSize);
-        connect(m_cardHeight, &QDoubleSpinBox::valueChanged, this, syncSize);
         const auto syncPrinter = [this, updateFit] {
             const QPrinterInfo info = QPrinterInfo::printerInfo(printerName());
             QRectF area;
@@ -323,22 +281,10 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         connect(printBtn, &QPushButton::clicked, this, &QDialog::accept);
         connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
 
-        // 拖拽 → 回写 SpinBox
-        const QSizeF savedSize(settings.value(QStringLiteral("last_card_width")).toDouble(),
-                               settings.value(QStringLiteral("last_card_height")).toDouble());
-        if (savedSize.width() >= 10 && savedSize.height() >= 10) {
-            const int index = settings.value(QStringLiteral("last_card_custom")).toBool()
-                ? -1 : m_cardSizeCombo->findData(savedSize);
-            m_cardSizeCombo->setCurrentIndex(index >= 0 ? index : m_cardSizeCombo->count() - 1);
-            if (index < 0) {
-                m_cardWidth->setValue(savedSize.width());
-                m_cardHeight->setValue(savedSize.height());
-            }
-        }
-        selectSize();
         m_xSpin->setValue(settings.value(QStringLiteral("last_print_x"))
                               .toDouble((A4_W_MM - cardSizeMm().width()) / 2.0));
         m_ySpin->setValue(settings.value(QStringLiteral("last_print_y")).toDouble(5.0));
+        m_preview->setOffsetMm(m_xSpin->value(), m_ySpin->value());
         syncPrinter();
         showCard(0);
 
@@ -349,10 +295,9 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
             m_settingsChanged = true;
             m_saveTimer.start();
         };
-        for (auto *spin : {m_xSpin, m_ySpin, m_cardWidth, m_cardHeight})
+        for (auto *spin : {m_xSpin, m_ySpin})
             connect(spin, &QDoubleSpinBox::valueChanged, this, scheduleSave);
-        for (auto *combo : {m_printerCombo, m_cardSizeCombo})
-            connect(combo, &QComboBox::currentIndexChanged, this, scheduleSave);
+        connect(m_printerCombo, &QComboBox::currentIndexChanged, this, scheduleSave);
         connect(m_copiesSpin, &QSpinBox::valueChanged, this, scheduleSave);
         m_preview->setOffsetCallback([this, updateFit, scheduleSave](qreal xMm, qreal yMm){
             const QSignalBlocker x(m_xSpin), y(m_ySpin);
@@ -370,9 +315,6 @@ void PrintPreviewDialog::savePrintSettings()
     QJsonObject changes{
         {QStringLiteral("last_print_x"), offsetXMm()},
         {QStringLiteral("last_print_y"), offsetYMm()},
-        {QStringLiteral("last_card_width"), cardSizeMm().width()},
-        {QStringLiteral("last_card_height"), cardSizeMm().height()},
-        {QStringLiteral("last_card_custom"), !m_cardSizeCombo->currentData().isValid()},
         {QStringLiteral("last_print_copies"), copies()},
     };
     if (!m_printerCombo->currentData().isValid())
@@ -408,4 +350,4 @@ qreal PrintPreviewDialog::offsetYMm() const { return m_preview->offsetYMm(); }
 int PrintPreviewDialog::cardCount() const { return m_images.size(); }
 QString PrintPreviewDialog::printerName() const { return m_printerCombo->currentText(); }
 int PrintPreviewDialog::copies() const { return m_copiesSpin->value(); }
-QSizeF PrintPreviewDialog::cardSizeMm() const { return {m_cardWidth->value(), m_cardHeight->value()}; }
+QSizeF PrintPreviewDialog::cardSizeMm() const { return m_cardSize; }

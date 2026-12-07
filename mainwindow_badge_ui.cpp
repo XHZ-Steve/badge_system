@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -186,7 +187,24 @@ void MainWindow::buildBadgePage()
         m_layoutPresetCombo = new QComboBox;
         m_layoutPresetCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         m_layoutPresetCombo->setMinimumContentsLength(8);
-        for (auto *combo : {m_bgModeCombo, m_layoutPresetCombo}) {
+        m_cardSizeCombo = new QComboBox;
+        m_cardSizeCombo->setObjectName(QStringLiteral("layoutCardSize"));
+        m_cardSizeCombo->addItem(QStringLiteral("原版 70.1 × 105.1 mm"), BadgeCardSize::defaultSize());
+        m_cardSizeCombo->addItem(QStringLiteral("CR80 竖版 54 × 85.6 mm"), QSizeF(54, 85.6));
+        m_cardSizeCombo->addItem(QStringLiteral("CR80 横版 85.6 × 54 mm"), QSizeF(85.6, 54));
+        m_cardSizeCombo->addItem(QStringLiteral("胸卡 70 × 100 mm"), QSizeF(70, 100));
+        m_cardSizeCombo->addItem(QStringLiteral("胸卡 90 × 120 mm"), QSizeF(90, 120));
+        m_cardSizeCombo->addItem(QStringLiteral("自定义"));
+        m_cardWidthEdit = new QDoubleSpinBox;
+        m_cardHeightEdit = new QDoubleSpinBox;
+        for (auto *dimension : {m_cardWidthEdit, m_cardHeightEdit}) {
+            dimension->setDecimals(2);
+            dimension->setSuffix(QStringLiteral(" mm"));
+            dimension->setKeyboardTracking(false);
+        }
+        m_cardWidthEdit->setRange(BadgeCardSize::minSide, BadgeCardSize::maxWidth);
+        m_cardHeightEdit->setRange(BadgeCardSize::minSide, BadgeCardSize::maxHeight);
+        for (auto *combo : {m_bgModeCombo, m_layoutPresetCombo, m_cardSizeCombo}) {
             combo->setStyleSheet(QStringLiteral(
                 "QComboBox { background: palette(base); color: palette(text);"
                 " border: 1px solid palette(mid); border-radius: 3px; padding: 0 5px; }"
@@ -204,32 +222,35 @@ void MainWindow::buildBadgePage()
             grid->addWidget(label, row, column);
             grid->addWidget(field, row, column + 1, 1, span);
         };
-        addField(fields, 0, 0, QStringLiteral("照片 X"), m_photoXEdit);
-        addField(fields, 0, 2, QStringLiteral("照片 Y"), m_photoYEdit);
-        addField(fields, 1, 0, QStringLiteral("照片宽"), m_photoWEdit);
-        addField(fields, 1, 2, QStringLiteral("照片高"), m_photoHEdit);
-        addField(fields, 2, 0, QStringLiteral("专业部 X"), m_deptXEdit);
-        addField(fields, 2, 2, QStringLiteral("专业部 Y"), m_deptYEdit);
-        addField(fields, 3, 0, QStringLiteral("班级 X"), m_classXEdit);
-        addField(fields, 3, 2, QStringLiteral("班级 Y"), m_classYEdit);
-        addField(fields, 4, 0, QStringLiteral("姓名 X"), m_nameXEdit);
-        addField(fields, 4, 2, QStringLiteral("姓名 Y"), m_nameYEdit);
-        addField(fields, 5, 0, QStringLiteral("姓名字号"), m_nameSizeEdit);
-        addField(fields, 5, 2, QStringLiteral("专业部字号"), m_deptSizeEdit);
-        addField(fields, 6, 0, QStringLiteral("班级字号"), m_classSizeEdit);
-        addField(fields, 6, 2, QStringLiteral("预览背景"), m_bgModeCombo);
+        addField(fields, 0, 0, QStringLiteral("卡片尺寸"), m_cardSizeCombo, 3);
+        addField(fields, 1, 0, QStringLiteral("卡片宽度"), m_cardWidthEdit);
+        addField(fields, 1, 2, QStringLiteral("卡片高度"), m_cardHeightEdit);
+        addField(fields, 2, 0, QStringLiteral("照片 X"), m_photoXEdit);
+        addField(fields, 2, 2, QStringLiteral("照片 Y"), m_photoYEdit);
+        addField(fields, 3, 0, QStringLiteral("照片宽"), m_photoWEdit);
+        addField(fields, 3, 2, QStringLiteral("照片高"), m_photoHEdit);
+        addField(fields, 4, 0, QStringLiteral("专业部 X"), m_deptXEdit);
+        addField(fields, 4, 2, QStringLiteral("专业部 Y"), m_deptYEdit);
+        addField(fields, 5, 0, QStringLiteral("班级 X"), m_classXEdit);
+        addField(fields, 5, 2, QStringLiteral("班级 Y"), m_classYEdit);
+        addField(fields, 6, 0, QStringLiteral("姓名 X"), m_nameXEdit);
+        addField(fields, 6, 2, QStringLiteral("姓名 Y"), m_nameYEdit);
+        addField(fields, 7, 0, QStringLiteral("姓名字号"), m_nameSizeEdit);
+        addField(fields, 7, 2, QStringLiteral("专业部字号"), m_deptSizeEdit);
+        addField(fields, 8, 0, QStringLiteral("班级字号"), m_classSizeEdit);
+        addField(fields, 8, 2, QStringLiteral("预览背景"), m_bgModeCombo);
+        syncCardSizeControls(m_maker.layout().cardSizeMm, false);
 
         auto *savePresetBtn = new QPushButton(QStringLiteral("保存方案"));
         auto *loadPresetBtn = new QPushButton(QStringLiteral("加载"));
         auto *delPresetBtn = new QPushButton(QStringLiteral("删除"));
         auto *exportPresetCodeBtn = new QPushButton(QStringLiteral("导出码"));
         auto *importPresetCodeBtn = new QPushButton(QStringLiteral("导入码"));
-        auto *resetBgTransformBtn = new QPushButton(QStringLiteral("重置背景区域"));
 
         auto *presets = new QGridLayout;
         presets->setHorizontalSpacing(10);
         presets->setVerticalSpacing(6);
-        presets->setColumnMinimumWidth(0, fields->itemAtPosition(5, 0)->sizeHint().width());
+        presets->setColumnMinimumWidth(0, fields->itemAtPosition(0, 0)->sizeHint().width());
         presets->setColumnStretch(1, 1);
         presets->setColumnStretch(2, 1);
         addField(presets, 0, 0, QStringLiteral("版面方案"), m_layoutPresetCombo, 2);
@@ -237,7 +258,7 @@ void MainWindow::buildBadgePage()
         presets->addWidget(loadPresetBtn, 0, 4);
         auto *actions = new QHBoxLayout;
         actions->setSpacing(presets->horizontalSpacing());
-        for (auto *button : {delPresetBtn, exportPresetCodeBtn, importPresetCodeBtn, resetBgTransformBtn})
+        for (auto *button : {delPresetBtn, exportPresetCodeBtn, importPresetCodeBtn})
             actions->addWidget(button, 1);
         presets->addLayout(actions, 1, 1, 1, 4);
         layoutSettings->addLayout(presets);
@@ -287,9 +308,7 @@ void MainWindow::buildBadgePage()
             };
             switch (element) {
             case BadgeElement::Background:
-                layout.bgX = after.x(); layout.bgY = after.y();
-                layout.bgW = after.width(); layout.bgH = after.height();
-                break;
+                return;
             case BadgeElement::Photo:
                 layout.photoX = set(m_photoXEdit, after.x());
                 layout.photoY = set(m_photoYEdit, after.y());
@@ -457,17 +476,20 @@ void MainWindow::buildBadgePage()
             autoPreview();
             updateTaskPreview();
         });
-        connect(resetBgTransformBtn, &QPushButton::clicked, this, [this] {
+        const auto applyCardSize = [this, onLayoutChg] {
             BadgeLayout layout = m_maker.layout();
-            layout.bgX = 0; layout.bgY = 0;
-            layout.bgW = layout.canvasW; layout.bgH = layout.canvasH;
+            layout.cardSizeMm = QSizeF(m_cardWidthEdit->value(), m_cardHeightEdit->value());
             m_maker.setLayout(layout);
-            recordLayoutChange();
-            m_badgePreview->setCanvasTransform(QRect(0, 0, layout.canvasW, layout.canvasH),
-                                               QSize(layout.canvasW, layout.canvasH));
-            autoPreview();
-            updateTaskPreview();
+            onLayoutChg();
+        };
+        connect(m_cardSizeCombo, &QComboBox::currentIndexChanged, this, [this, applyCardSize] {
+            const QSizeF preset = m_cardSizeCombo->currentData().toSizeF();
+            const bool custom = !BadgeCardSize::isValid(preset);
+            syncCardSizeControls(custom ? m_maker.layout().cardSizeMm : preset, custom);
+            applyCardSize();
         });
+        for (auto *dimension : {m_cardWidthEdit, m_cardHeightEdit})
+            connect(dimension, &QDoubleSpinBox::valueChanged, this, applyCardSize);
         // 关键字模糊搜索 (防抖) + 右键菜单 + 双击编辑 + 滑动拖拽勾选
         connect(m_badgeSearchEdit, &QLineEdit::textChanged, this, &MainWindow::onBadgeSearchChanged);
         connect(m_badgeTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::onBadgeTableContextMenu);

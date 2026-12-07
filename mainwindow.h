@@ -247,6 +247,7 @@ private:
     bool applyLayoutSettings(const QJsonObject &settings, QString *error = nullptr);
     void restoreWorkingLayout();
     void recordLayoutChange();
+    void syncCardSizeControls(const QSizeF &size, bool custom);
     void applyContextUndo(bool redo);
     void saveWorkingLayout();
     QJsonObject m_layoutSnapshot;
@@ -396,6 +397,9 @@ private:
     QSpinBox *m_deptSizeEdit = nullptr;
     QSpinBox *m_classSizeEdit = nullptr;
     QComboBox *m_layoutPresetCombo = nullptr;
+    QComboBox *m_cardSizeCombo = nullptr;
+    QDoubleSpinBox *m_cardWidthEdit = nullptr;
+    QDoubleSpinBox *m_cardHeightEdit = nullptr;
     QComboBox *m_bgModeCombo = nullptr; // 版面预览背景: 0自适应 1空白 2走读 3住宿
 
     QPushButton *m_batchEditBtn = nullptr;

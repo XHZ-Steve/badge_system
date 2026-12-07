@@ -4,8 +4,6 @@
 #include <QPrinter>
 
 namespace BadgePrintGeometry {
-inline QSizeF defaultSize() { return {70.1, 105.1}; }
-
 inline void configure(QPrinter &printer, const QString &name)
 {
     printer.setPrinterName(name);

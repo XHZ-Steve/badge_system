@@ -131,16 +131,15 @@ QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
     const auto record = [elements](BadgeElement element, const QRect &rect) {
         if (elements && !rect.isEmpty()) elements->append({element, rect});
     };
-    QImage base;
-    if (!m_tmpl.isNull())
-        base = m_tmpl.scaled(L.canvasW, L.canvasH, Qt::IgnoreAspectRatio,
-                             Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
-    else {
-        base = QImage(L.canvasW, L.canvasH, QImage::Format_ARGB32);
-        base.fill(L.bgColor);
-    }
+    QImage img(BadgeCardSize::rasterSize(L.cardSizeMm), QImage::Format_ARGB32);
+    if (img.isNull() || L.canvasW <= 0 || L.canvasH <= 0) return {};
+    img.fill(L.bgColor);
+    img.setDotsPerMeterX(qRound(img.width() * 1000 / L.cardSizeMm.width()));
+    img.setDotsPerMeterY(qRound(img.height() * 1000 / L.cardSizeMm.height()));
+    QPainter p(&img);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+    if (!m_tmpl.isNull()) p.drawImage(img.rect(), m_tmpl);
     if (withBackground) {
-        record(BadgeElement::Background, QRect(L.bgX, L.bgY, L.bgW, L.bgH));
         // 底图: 按版面预览背景模式 + 学生住宿/走读类型选择背景图(替换白色模板)
         // 0=自适应(按学生类型) 1=空白(用白色模板) 2=强制走读 3=强制住宿
         QString boarding;
@@ -149,19 +148,12 @@ QImage BadgeMaker::makeBadge(const Student &s, const QString &photoDir,
         else if (m_bgMode == 3) boarding = QStringLiteral("住宿");
         else boarding = s.boarding;                              // 自适应
         if (!boarding.isEmpty()) {
-            QImage bg = loadBoardingBg(boarding);
-            if (!bg.isNull()) {
-                QPainter backgroundPainter(&base);
-                backgroundPainter.setRenderHint(QPainter::SmoothPixmapTransform);
-                backgroundPainter.drawImage(QRect(L.bgX, L.bgY,
-                                                   qMax(1, L.bgW), qMax(1, L.bgH)), bg);
-            }
+            const QImage bg = loadBoardingBg(boarding);
+            if (!bg.isNull()) p.drawImage(img.rect(), bg);
         }
     }
 
-    QImage img = base;
-    QPainter p(&img);
-    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+    p.scale(qreal(img.width()) / L.canvasW, qreal(img.height()) / L.canvasH);
 
     // 白色模板, 无需擦除文字图层
 

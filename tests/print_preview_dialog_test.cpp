@@ -28,9 +28,12 @@ int main(int argc, char **argv)
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
     const QString settings = dir.filePath(QStringLiteral("app_settings.json"));
-    if (!AppSettingsFile::update(settings, {{QStringLiteral("last_layout_preset"), QStringLiteral("保留方案")}}))
+    if (!AppSettingsFile::update(settings, {{QStringLiteral("last_layout_preset"), QStringLiteral("保留方案")},
+                                           {QStringLiteral("last_card_width"), 70.1},
+                                           {QStringLiteral("last_card_height"), 105.1}}))
         return 1;
-    PrintPreviewDialog dialog({first, second}, {QStringLiteral("甲"), QStringLiteral("乙")}, nullptr, settings);
+    const QSizeF layoutSize(54, 85.6);
+    PrintPreviewDialog dialog({first, second}, {QStringLiteral("甲"), QStringLiteral("乙")}, layoutSize, nullptr, settings);
 
     auto labelFor = [&dialog](const QString &text) {
         for (QLabel *label : dialog.findChildren<QLabel *>()) {
@@ -65,8 +68,6 @@ int main(int argc, char **argv)
     }
 
     auto spins = dialog.findChildren<QDoubleSpinBox *>();
-    spins.removeAll(dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardWidth")));
-    spins.removeAll(dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardHeight")));
     if (spins.size() != 2) {
         std::cerr << "FAILED: print preview position controls\n";
         return 1;
@@ -83,11 +84,11 @@ int main(int argc, char **argv)
         std::cerr << "FAILED: print preview reset position\n";
         return 1;
     }
-    auto *preset = dialog.findChild<QComboBox *>(QStringLiteral("printCardSize"));
-    if (!preset) return 1;
-    preset->setCurrentIndex(1);
-    if (dialog.cardSizeMm() != QSizeF(54, 85.6) || spins[0]->maximum() != 156) return 1;
-    reset->click();
+    if (dialog.cardSizeMm() != layoutSize || spins[0]->maximum() != 156
+        || !labelFor(QStringLiteral("54 × 85.6 mm")) || dialog.findChildren<QComboBox *>().size() != 1) {
+        std::cerr << "FAILED: print preview uses read-only layout size\n";
+        return 1;
+    }
     if (dialog.offsetXMm() != 78) return 1;
     const QRectF output = BadgePrintGeometry::deviceRect({25.4, 50.8}, dialog.cardSizeMm(), 300);
     if (qAbs(output.x() - 300) > 0.01 || qAbs(output.y() - 600) > 0.01
@@ -99,7 +100,7 @@ int main(int argc, char **argv)
     loop.exec();
     auto *status = dialog.findChild<QStatusBar *>();
     const QJsonObject saved = AppSettingsFile::read(settings);
-    if (saved.value(QStringLiteral("last_card_width")).toDouble() != 54
+    if (saved.value(QStringLiteral("last_card_width")).toDouble() != 70.1
         || saved.value(QStringLiteral("last_print_x")).toDouble() != 78
         || saved.value(QStringLiteral("last_layout_preset")).toString() != QStringLiteral("保留方案")
         || !status || status->currentMessage() != QStringLiteral("打印设置已自动保存")) {
@@ -107,19 +108,15 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    preset->setCurrentIndex(preset->count() - 1);
-    auto *width = dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardWidth"));
-    auto *height = dialog.findChild<QDoubleSpinBox *>(QStringLiteral("printCardHeight"));
     auto *copies = dialog.findChild<QSpinBox *>();
-    if (!width || !height || !copies) return 1;
-    width->setValue(67.25);
-    height->setValue(91.5);
+    if (!copies) return 1;
     spins[0]->setValue(12.25);
     spins[1]->setValue(16.5);
     copies->setValue(3);
     dialog.reject();
-    PrintPreviewDialog reopened({first}, {QStringLiteral("甲")}, nullptr, settings);
-    if (reopened.cardSizeMm() != QSizeF(67.25, 91.5) || reopened.copies() != 3
+    const QSizeF customSize(67.25, 91.5);
+    PrintPreviewDialog reopened({first}, {QStringLiteral("甲")}, customSize, nullptr, settings);
+    if (reopened.cardSizeMm() != customSize || reopened.copies() != 3
         || reopened.offsetXMm() != 12.25 || reopened.offsetYMm() != 16.5) {
         std::cerr << "FAILED: print settings flushed on close without printing\n";
         return 1;

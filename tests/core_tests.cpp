@@ -469,6 +469,7 @@ bool testPrintRenderingExcludesPhoto()
 
     BadgeMaker maker;
     BadgeLayout layout = maker.layout();
+    layout.cardSizeMm = QSizeF(85.6, 54);
     layout.canvasW = 100;
     layout.canvasH = 100;
     layout.photoX = 20;
@@ -478,11 +479,26 @@ bool testPrintRenderingExcludesPhoto()
     maker.setLayout(layout);
     Student student;
     student.photoPath = photoPath;
-    const QImage layoutPreview = maker.makeBadge(student, QString(), false, true);
+    QList<BadgeElementBounds> bounds;
+    const QImage layoutPreview = maker.makeBadge(student, QString(), false, true, &bounds);
     const QImage printPreview = maker.makeBadge(student, QString(), false, false);
-    return require(layoutPreview.pixelColor(40, 40).red() > 180
-                       && printPreview.pixelColor(40, 40) == QColor(Qt::white),
-                   "person photo must render in layout preview but never in print preview");
+    const QPoint sample(layoutPreview.width() * 0.4, layoutPreview.height() * 0.4);
+    if (!require(layoutPreview.pixelColor(sample).green() < 40
+                     && printPreview.pixelColor(sample) == QColor(Qt::white)
+                     && bounds.size() == 1 && bounds.first().rect == QRect(20, 20, 40, 40),
+                 "photo renders at its layout position only when enabled")) return false;
+
+    QImage scan(10, 40, QImage::Format_RGB32);
+    scan.fill(Qt::blue);
+    for (int y = 0; y < scan.height(); ++y)
+        for (int x = 0; x < scan.width() / 2; ++x)
+            scan.setPixelColor(x, y, Qt::red);
+    maker.setTemplateImage(scan);
+    const QImage card = maker.makeBadge(Student{});
+    return require(card.size() == BadgeCardSize::rasterSize(layout.cardSizeMm)
+                       && card.pixelColor(0, 0) == QColor(Qt::red)
+                       && card.pixelColor(card.width() - 1, card.height() - 1) == QColor(Qt::blue),
+                   "a mismatched scan fills the whole landscape card without cropping");
 }
 
 bool testRosterImportAndStaging(bool includeLegacyXls = true)
