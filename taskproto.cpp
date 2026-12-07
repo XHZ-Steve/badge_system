@@ -19,6 +19,8 @@ QString typeId(Type t)
     case Type::DepartmentsReply: return QStringLiteral("departments_reply");
     case Type::SearchStudents: return QStringLiteral("search_students");
     case Type::StudentsReply:  return QStringLiteral("students_reply");
+    case Type::FaceMatch:      return QStringLiteral("face_match");
+    case Type::FaceMatchReply: return QStringLiteral("face_match_reply");
     case Type::SubmitTask:     return QStringLiteral("submit_task");
     case Type::AckTask:        return QStringLiteral("ack_task");
     case Type::TaskStatus:     return QStringLiteral("task_status");
@@ -41,6 +43,8 @@ Type typeFromId(const QString &s)
     if (s == QStringLiteral("departments_reply")) return Type::DepartmentsReply;
     if (s == QStringLiteral("search_students"))return Type::SearchStudents;
     if (s == QStringLiteral("students_reply")) return Type::StudentsReply;
+    if (s == QStringLiteral("face_match"))      return Type::FaceMatch;
+    if (s == QStringLiteral("face_match_reply")) return Type::FaceMatchReply;
     if (s == QStringLiteral("submit_task"))    return Type::SubmitTask;
     if (s == QStringLiteral("ack_task"))       return Type::AckTask;
     if (s == QStringLiteral("task_status"))    return Type::TaskStatus;

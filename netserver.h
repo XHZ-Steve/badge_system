@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QTimer>
 #include <QJsonObject>
+#include <QPointer>
 
 // 主机端 TCP 服务: 监听端口, 管理从机连接, 收发行分隔 JSON 报文
 class NetServer : public QObject
@@ -24,6 +25,7 @@ public:
     QStringList connectedSlaveNames() const;
     QString slaveName(const QString &slaveId) const;  // 显示名, 未知返回空
     bool pushToSlave(const QString &slaveId, const QJsonObject &msg); // 未在线返回 false
+    QPointer<QTcpSocket> slaveConnection(const QString &slaveId) const { return m_byId.value(slaveId); }
     void broadcast(const QJsonObject &msg);
 
 signals:

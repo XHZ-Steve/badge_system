@@ -127,6 +127,7 @@ private slots:
     void captureProofWithCamera();
     QImage captureCameraImage(const QString &title, const QString &acceptText);
     void registerByFace();
+    void handleRemoteFaceMatch(const QString &slaveId, const QJsonObject &message);
     void makeBadgeByPhoto();
     Student recognizeCameraPhoto(const QString &database, bool printedPhoto);
     void selectRecognizedBadge(const Student &student);
@@ -226,6 +227,7 @@ private:
     RegistrationQrLink *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;
     bool m_faceIndexPending = false;
+    bool m_remoteFaceBusy = false;
     void buildPersonnelPage();
     void buildBadgePage();
     void buildPrintTaskPage();

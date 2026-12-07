@@ -18,6 +18,7 @@
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QImageCapture>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QLabel>
 #include <QMediaCaptureSession>
@@ -31,6 +32,7 @@
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QUuid>
 
 bool FaceRuntime::ready() const
 {
@@ -211,20 +213,115 @@ static bool isLocalFaceHost(const QString &host)
 void MainWindow::registerByFace()
 {
     const QString title = QStringLiteral("人脸识别");
-    // IDs from a local students.db must never be submitted to a different host.
-    if (!m_netClient || !m_netClient->isReady() || m_slaveHost.isEmpty()
-        || !isLocalFaceHost(m_slaveHost) || (m_masterIpEdit && !isLocalFaceHost(m_masterIpEdit->text().trimmed()))) {
-        QMessageBox::information(this, title, QStringLiteral("请先连接本机管理端，再使用人脸登记。"));
+    if (!m_netClient || !m_netClient->isReady()) {
+        QMessageBox::information(this, title, QStringLiteral("请先连接管理端，再使用人脸登记。"));
         return;
     }
-    const Student student = recognizeCameraPhoto(QDir(m_databaseDir).filePath(QStringLiteral("students.db")), false);
-    if (student.id <= 0 || !m_netClient || !m_netClient->isReady() || !isLocalFaceHost(m_slaveHost)) return;
+    const QString host = m_netClient->host();
+    const quint16 port = m_netClient->port();
+    const QString localDatabase = QDir(m_databaseDir).filePath(QStringLiteral("students.db"));
+    const bool useLocal = isLocalFaceHost(host) && QFileInfo(localDatabase).isFile() && faceRuntime().ready();
+    if (!useLocal && QMessageBox::question(this, title,
+            QStringLiteral("识别期间，摄像头抽样画面会通过未加密的局域网连接发送给 %1:%2。请确认当前网络和管理端可信。")
+                .arg(host).arg(port), QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) return;
+    const Student student = recognizeCameraPhoto(useLocal ? localDatabase : QString(), false);
+    if (student.id <= 0 || !m_netClient || !m_netClient->isReady()
+        || m_netClient->host() != host || m_netClient->port() != port) return;
     m_regSearchTimer.stop();
     m_activeRegSearchId = 0;
     hideRegSuggestions();
     m_regMatches = {student};
     populateRegSuggestionList();
     onRegStudentPicked(0);
+}
+
+void MainWindow::handleRemoteFaceMatch(const QString &slaveId, const QJsonObject &message)
+{
+    const QString request = message.value(QStringLiteral("request")).toString();
+    if (m_role != 0 || QUuid(request).isNull() || !m_netServer) return;
+    const auto connection = m_netServer->slaveConnection(slaveId);
+    const QString database = m_dbPath;
+    const auto reply = [this, slaveId, connection, request, database](QJsonObject result) {
+        if (!connection || m_role != 0 || database != m_dbPath || !m_netServer
+            || m_netServer->slaveConnection(slaveId) != connection) return;
+        result.insert(QStringLiteral("type"), TaskProto::typeId(TaskProto::Type::FaceMatchReply));
+        result.insert(QStringLiteral("request"), request);
+        m_netServer->pushToSlave(slaveId, result);
+    };
+    const auto fail = [&reply](const QString &error) { reply({{QStringLiteral("error"), error}}); };
+    if (!connection) return;
+    const QHostAddress peer = connection->peerAddress();
+    bool localPeer = peer.isLoopback();
+    for (const auto &interface : QNetworkInterface::allInterfaces()) {
+        if (!interface.flags().testFlag(QNetworkInterface::IsUp)) continue;
+        for (const auto &entry : interface.addressEntries())
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.prefixLength() > 0
+                && peer.isInSubnet(entry.ip(), entry.prefixLength()))
+                localPeer = true;
+    }
+    if (!localPeer) {
+        fail(QStringLiteral("远程人脸识别仅对同一局域网开放"));
+        return;
+    }
+    if (m_remoteFaceBusy) {
+        fail(QStringLiteral("管理端正在识别，请稍候"));
+        return;
+    }
+    const QString encoded = message.value(QStringLiteral("jpeg")).toString();
+    if (encoded.size() > ((TaskProto::MAX_FACE_JPEG_BYTES + 2) / 3) * 4) {
+        fail(QStringLiteral("识别照片过大"));
+        return;
+    }
+    const auto jpeg = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    QBuffer image;
+    if (jpeg) image.setData(jpeg.decoded);
+    image.open(QIODevice::ReadOnly);
+    QImageReader reader(&image, "jpeg");
+    const QSize dimensions = reader.size();
+    if (!jpeg || jpeg.decoded.size() > TaskProto::MAX_FACE_JPEG_BYTES || !dimensions.isValid()
+        || dimensions.width() > 1280 || dimensions.height() > 1280) {
+        fail(QStringLiteral("无法读取识别照片"));
+        return;
+    }
+    const auto runtime = faceRuntime();
+    if (!runtime.ready()) {
+        fail(QStringLiteral("管理端尚未安装人脸识别组件"));
+        return;
+    }
+    m_remoteFaceBusy = true;
+    auto *worker = new QProcess(this);
+    auto *timeout = new QTimer(worker);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, worker, [worker] {
+        worker->setProperty("faceTimeout", true);
+        worker->kill();
+    });
+    connect(worker, &QProcess::started, this, [worker, data = jpeg.decoded] {
+        worker->write(data.toBase64() + '\n');
+        worker->closeWriteChannel();
+    });
+    connect(worker, &QProcess::errorOccurred, this, [this, worker, reply](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        m_remoteFaceBusy = false;
+        worker->deleteLater();
+        reply({{QStringLiteral("error"), QStringLiteral("管理端无法启动识别组件")}});
+    });
+    connect(worker, &QProcess::finished, this, [this, worker, reply](int, QProcess::ExitStatus) {
+        m_remoteFaceBusy = false;
+        QJsonObject result;
+        for (const auto &line : worker->readAllStandardOutput().split('\n')) {
+            const auto object = QJsonDocument::fromJson(line).object();
+            if (!object.isEmpty() && !object.value(QStringLiteral("ready")).toBool()) result = object;
+        }
+        if (result.isEmpty())
+            result.insert(QStringLiteral("error"), worker->property("faceTimeout").toBool()
+                ? QStringLiteral("管理端识别超时") : QStringLiteral("管理端识别组件未返回结果"));
+        worker->deleteLater();
+        reply(result);
+    });
+    timeout->start(5000);
+    worker->start(runtime.python, runtime.arguments(database, QStringLiteral("live")));
 }
 
 void MainWindow::makeBadgeByPhoto()
@@ -244,15 +341,16 @@ void MainWindow::makeBadgeByPhoto()
 
 Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPhoto)
 {
+    const bool remote = database.isEmpty();
     const QString title = printedPhoto ? QStringLiteral("照片识别") : QStringLiteral("人脸识别");
     const QString instruction = printedPhoto ? QStringLiteral("将照片对准摄像头，缓慢移动以避开反光")
                                             : QStringLiteral("请面向摄像头");
-    if (!QFileInfo(database).isFile()) {
+    if (!remote && !QFileInfo(database).isFile()) {
         QMessageBox::information(this, title, QStringLiteral("当前数据目录没有管理端人员库，请先关联人员照片。"));
         return {};
     }
-    const auto runtime = faceRuntime();
-    if (!runtime.ready()) {
+    const auto runtime = remote ? FaceRuntime{} : faceRuntime();
+    if (!remote && !runtime.ready()) {
         QMessageBox::information(this, title, QStringLiteral("人脸识别组件尚未安装。请按人脸登记安装说明配置后重试。"));
         return {};
     }
@@ -332,6 +430,9 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     bool waitingForStill = false;
     bool stillInFlight = false;
     bool holdStillResult = false;
+    QString remoteRequest;
+    QTimer remoteTimeout;
+    remoteTimeout.setSingleShot(true);
     QImage stillImage;
     QImage capturedStill;
     QByteArray output;
@@ -391,24 +492,30 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
         buffer.open(QIODevice::WriteOnly);
-        const int limit = printedPhoto ? 1280 : 960;
+        const int limit = printedPhoto ? 1280 : remote ? 720 : 960;
         const QImage input = qMax(image.width(), image.height()) > limit
             ? image.scaled(limit, limit, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image;
-        if (!input.save(&buffer, "JPEG", printedPhoto ? 95 : 90)) return false;
-        const QByteArray packet = jpeg.toBase64() + '\n';
-        inFlight = process.write(packet) == packet.size();
+        if (!input.save(&buffer, "JPEG", printedPhoto ? 95 : remote ? 80 : 90)) return false;
+        if (remote) {
+            remoteRequest = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            inFlight = m_netClient->requestFaceMatch(remoteRequest, jpeg);
+            if (inFlight) remoteTimeout.start(6500);
+        } else {
+            const QByteArray packet = jpeg.toBase64() + '\n';
+            inFlight = process.write(packet) == packet.size();
+        }
         submitted.start();
         return inFlight;
     };
     auto updateStillButton = [&] {
-        const bool canCapture = stillCapture.isReadyForCapture() || (printedPhoto && !preview->frame.isNull());
+        const bool canCapture = stillCapture.isReadyForCapture() || ((printedPhoto || remote) && !preview->frame.isNull());
         still->setEnabled(ready && canCapture
                           && !waitingForStill && !stillInFlight);
     };
     connect(&stillCapture, &QImageCapture::readyForCaptureChanged, &dialog, updateStillButton);
     connect(still, &QPushButton::clicked, &dialog, [&] {
         const bool highResolution = stillCapture.isReadyForCapture();
-        if (!highResolution && (!printedPhoto || preview->frame.isNull())) return;
+        if (!highResolution && ((!printedPhoto && !remote) || preview->frame.isNull())) return;
         clearMatch();
         expiry.stop();
         holdStillResult = false;
@@ -454,71 +561,73 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         updateStillButton();
         showStatus(message);
     });
+    const auto handleReply = [&](const QJsonObject &reply) {
+        if (reply.value(QStringLiteral("ready")).toBool()) {
+            ready = true;
+            showStatus(instruction);
+            updateStillButton();
+            return;
+        }
+        if (!ready) {
+            showStatus(reply.value(QStringLiteral("error")).toString(
+                QStringLiteral("识别组件加载失败")));
+            return;
+        }
+        inFlight = false;
+        const bool fromStill = std::exchange(stillInFlight, false);
+        updateStillButton();
+        if (std::exchange(discardFrame, false)) {
+            if (waitingForStill) sendStill();
+            else stillImage = {};
+            return;
+        }
+        if (!submitted.isValid() || (!remote && !fromStill && submitted.elapsed() > (printedPhoto ? 2500 : 1800))) return;
+        expiry.start(fromStill ? 10000 : remote ? 5000 : (printedPhoto ? 2600 : 1500));
+        const auto boxes = reply.value(QStringLiteral("boxes")).toArray();
+        const bool sameTrack = !fromStill
+            && continuesFaceTrack(singleFaceBox(preview->boxes), singleFaceBox(boxes));
+        preview->setBoxes(boxes, sameTrack);
+        const auto match = reply.value(QStringLiteral("student")).toObject();
+        const int id = match.value(QStringLiteral("id")).toInt();
+        if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()
+            && (!printedPhoto || preview->matched)) {
+            preview->matched = true;
+            use->setEnabled(true);
+            return;
+        }
+        streak = id > 0 ? (fromStill ? 2 : sameTrack && student.id == id ? qMin(2, streak + 1) : 1) : 0;
+        student.id = id;
+        student.name = match.value(QStringLiteral("name")).toString();
+        student.department = match.value(QStringLiteral("department")).toString();
+        student.className = match.value(QStringLiteral("class_name")).toString();
+        student.gender = match.value(QStringLiteral("gender")).toString();
+        student.boarding = match.value(QStringLiteral("boarding")).toString();
+        student.photoPath = match.value(QStringLiteral("photo_path")).toString();
+        preview->matched = streak >= 2 && !student.name.isEmpty();
+        if (fromStill && preview->matched) {
+            holdStillResult = true;
+            preview->frame = std::exchange(capturedStill, QImage{});
+        }
+        preview->update();
+        use->setEnabled(preview->matched);
+        if (preview->matched || (!printedPhoto && id > 0 && lastIdentity.isEmpty())) {
+            lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
+            showStatus(lastIdentity);
+        }
+        else if (fromStill) {
+            capturedStill = {};
+            showStatus(reply.value(QStringLiteral("error")).toString(QStringLiteral("照片中未检测到人脸")));
+        } else if (remote || printedPhoto || lastIdentity.isEmpty())
+            debounceStatus(preview->boxes.isEmpty() ? reply.value(QStringLiteral("error")).toString(instruction)
+                : preview->boxes.size() > 1 ? QStringLiteral("请让一人进入画面")
+                : reply.value(QStringLiteral("error")).toString(QStringLiteral("正在匹配，请保持正脸")));
+    };
     connect(&process, &QProcess::readyReadStandardOutput, &dialog, [&] {
         output += process.readAllStandardOutput();
         qsizetype end;
         while ((end = output.indexOf('\n')) >= 0) {
-            const auto reply = QJsonDocument::fromJson(output.left(end)).object();
+            handleReply(QJsonDocument::fromJson(output.left(end)).object());
             output.remove(0, end + 1);
-            if (reply.value(QStringLiteral("ready")).toBool()) {
-                ready = true;
-                showStatus(instruction);
-                updateStillButton();
-                continue;
-            }
-            if (!ready) {
-                showStatus(reply.value(QStringLiteral("error")).toString(
-                    QStringLiteral("识别组件加载失败")));
-                continue;
-            }
-            inFlight = false;
-            const bool fromStill = std::exchange(stillInFlight, false);
-            updateStillButton();
-            if (std::exchange(discardFrame, false)) {
-                if (waitingForStill) sendStill();
-                else stillImage = {};
-                continue;
-            }
-            if (!submitted.isValid() || (!fromStill && submitted.elapsed() > (printedPhoto ? 2500 : 1800))) continue;
-            expiry.start(fromStill ? 10000 : (printedPhoto ? 2600 : 1500));
-            const auto boxes = reply.value(QStringLiteral("boxes")).toArray();
-            const bool sameTrack = !fromStill
-                && continuesFaceTrack(singleFaceBox(preview->boxes), singleFaceBox(boxes));
-            preview->setBoxes(boxes, sameTrack);
-            const auto match = reply.value(QStringLiteral("student")).toObject();
-            const int id = match.value(QStringLiteral("id")).toInt();
-            if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()
-                && (!printedPhoto || preview->matched)) {
-                preview->matched = true;
-                use->setEnabled(true);
-                continue;
-            }
-            streak = id > 0 ? (fromStill ? 2 : sameTrack && student.id == id ? qMin(2, streak + 1) : 1) : 0;
-            student.id = id;
-            student.name = match.value(QStringLiteral("name")).toString();
-            student.department = match.value(QStringLiteral("department")).toString();
-            student.className = match.value(QStringLiteral("class_name")).toString();
-            student.gender = match.value(QStringLiteral("gender")).toString();
-            student.boarding = match.value(QStringLiteral("boarding")).toString();
-            student.photoPath = match.value(QStringLiteral("photo_path")).toString();
-            preview->matched = streak >= 2 && !student.name.isEmpty();
-            if (fromStill && preview->matched) {
-                holdStillResult = true;
-                preview->frame = std::exchange(capturedStill, QImage{});
-            }
-            preview->update();
-            use->setEnabled(preview->matched);
-            if (preview->matched || (!printedPhoto && id > 0 && lastIdentity.isEmpty())) {
-                lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
-                showStatus(lastIdentity);
-            }
-            else if (fromStill) {
-                capturedStill = {};
-                showStatus(reply.value(QStringLiteral("error")).toString(QStringLiteral("照片中未检测到人脸")));
-            } else if (printedPhoto || lastIdentity.isEmpty())
-                debounceStatus(preview->boxes.isEmpty() ? instruction
-                    : preview->boxes.size() > 1 ? QStringLiteral("请让一人进入画面")
-                    : reply.value(QStringLiteral("error")).toString(QStringLiteral("正在匹配，请保持正脸")));
         }
     });
     connect(&sink, &QVideoSink::videoFrameChanged, &dialog, [&](const QVideoFrame &frame) {
@@ -526,12 +635,36 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         if (image.isNull() || holdStillResult) return;
         preview->frame = image;
         preview->update();
-        if (printedPhoto) updateStillButton();
-        if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (printedPhoto ? 220 : 100))) return;
+        if (printedPhoto || remote) updateStillButton();
+        if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (remote ? 500 : printedPhoto ? 220 : 100))) return;
         sendImage(image);
     });
-    process.start(runtime.python, runtime.arguments(database,
-        printedPhoto ? QStringLiteral("printed-photo") : QStringLiteral("live")));
+    if (remote) {
+        ready = true;
+        showStatus(instruction);
+        connect(m_netClient, &NetClient::messageReceived, &dialog, [&](const QJsonObject &reply) {
+            if (!inFlight || TaskProto::messageType(reply) != TaskProto::Type::FaceMatchReply
+                || reply.value(QStringLiteral("request")).toString() != remoteRequest) return;
+            remoteTimeout.stop();
+            handleReply(reply);
+        });
+        connect(m_netClient, &NetClient::readyChanged, &dialog, [&](bool connected) {
+            if (connected) return;
+            clearMatch();
+            showTempStatus(QStringLiteral("管理端连接断开，远程识别已结束"));
+            dialog.reject();
+        });
+        connect(&remoteTimeout, &QTimer::timeout, &dialog, [&] {
+            ready = false;
+            inFlight = false;
+            clearMatch();
+            updateStillButton();
+            showStatus(QStringLiteral("管理端未回复，请确认两端已更新后重新打开识别"));
+        });
+    } else {
+        process.start(runtime.python, runtime.arguments(database,
+            printedPhoto ? QStringLiteral("printed-photo") : QStringLiteral("live")));
+    }
     camera.start();
     const int result = dialog.exec();
     const bool accepted = result == QDialog::Accepted && use->isEnabled() && expiry.isActive();

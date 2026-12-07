@@ -14,6 +14,7 @@ namespace TaskProto {
 
 constexpr int PROTO_VERSION = 1;
 constexpr int MAX_FRAME_BYTES = 1024 * 1024; // 单行报文上限, 超长视为恶意/异常断开
+constexpr int MAX_FACE_JPEG_BYTES = 256 * 1024;
 
 // 报文类型
 enum class Type {
@@ -27,6 +28,8 @@ enum class Type {
     DepartmentsReply, // 主机→从机
     SearchStudents, // 从机→主机: 搜索学生(姓名关键字)
     StudentsReply,  // 主机→从机
+    FaceMatch,
+    FaceMatchReply,
     SubmitTask,     // 从机→主机: 提交打印任务
     AckTask,        // 主机→从机: 任务接收确认
     TaskStatus,     // 主机→从机: 推送任务状态(已完成等)

@@ -253,6 +253,15 @@ void NetClient::sendSyncRequest(const QVector<QPair<QString, QString>> &tasks)
     sendLine(TaskProto::makeSyncRequest(tasks));
 }
 
+bool NetClient::requestFaceMatch(const QString &request, const QByteArray &jpeg)
+{
+    if (!isReady() || jpeg.isEmpty() || jpeg.size() > TaskProto::MAX_FACE_JPEG_BYTES) return false;
+    sendLine({{QStringLiteral("type"), TaskProto::typeId(TaskProto::Type::FaceMatch)},
+              {QStringLiteral("request"), request},
+              {QStringLiteral("jpeg"), QString::fromLatin1(jpeg.toBase64())}});
+    return true;
+}
+
 void NetClient::sendLine(const QJsonObject &msg)
 {
     // 注意: 这里只能检查 TCP 连接状态, 不能用 isReady()(它要求已收到 welcome)。

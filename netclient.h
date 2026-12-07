@@ -35,6 +35,7 @@ public:
                             const QString &department = QString());
     void sendSubmitTask(const TaskProto::PrintTask &t);
     void sendSyncRequest(const QVector<QPair<QString, QString>> &tasks); // {task_key, status}
+    bool requestFaceMatch(const QString &request, const QByteArray &jpeg);
 
 signals:
     void readyChanged(bool up);                 // welcome 后 true / 断开 false

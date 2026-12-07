@@ -3214,6 +3214,9 @@ void MainWindow::processNextConflict()
 void MainWindow::onMasterMessage(const QString &slaveId, const QJsonObject &msg)
 {
     switch (TaskProto::messageType(msg)) {
+    case TaskProto::Type::FaceMatch:
+        handleRemoteFaceMatch(slaveId, msg);
+        break;
     case TaskProto::Type::SubmitTask:
         handleMasterSubmit(slaveId, msg);
         break;
