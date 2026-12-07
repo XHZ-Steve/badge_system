@@ -88,6 +88,14 @@ add_executable(BadgeSystem WIN32
     combofilter.cpp
     printpreviewdialog.h
     printpreviewdialog.cpp
+    registrationqr.h
+    registrationqr.cpp
+    registrationqrlink.h
+    registrationqrlink.cpp
+    registrationqrprintdialog.h
+    registrationqrprintdialog.cpp
+    third_party/qrcodegen/qrcodegen.hpp
+    third_party/qrcodegen/qrcodegen.cpp
     roledialog.h
     roledialog.cpp
     networkaddresses.h

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "registrationqrlink.h"
 #include "tableheaderbehavior.h"
 #include "tablestatusdelegate.h"
 
@@ -44,9 +45,8 @@ void MainWindow::buildPrintTaskPage()
         m_slaveList->setFixedSize(240, 56);
         connL->addWidget(m_slaveList);
         root->addWidget(connGrp);
-        m_webRegistrationLink = new QLabel;
-        m_webRegistrationLink->setOpenExternalLinks(true);
-        m_webRegistrationLink->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        m_webRegistrationLink = new RegistrationQrLink;
+        connect(m_webRegistrationLink, &RegistrationQrLink::operationStatus, this, &MainWindow::showTempStatus);
         root->addWidget(m_webRegistrationLink);
 
         // --- 筛选行: 走读/住宿三态切换 + 状态 + 关键字 ---

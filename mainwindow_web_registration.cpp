@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "faceruntime.h"
+#include "registrationqrlink.h"
 
 #include <QFile>
 #include <QBuffer>
@@ -30,6 +31,7 @@
 #include <QTcpServer>
 #include <QtConcurrentRun>
 #include <QFuture>
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -92,7 +94,7 @@ void MainWindow::updateWebRegistration()
     }
     QList<std::pair<QHostAddress, int>> subnets{{QHostAddress::LocalHost, 32}};
     QStringList addresses{QStringLiteral("127.0.0.1")};
-    QStringList links;
+    QList<QUrl> links;
     for (const auto &interface : QNetworkInterface::allInterfaces()) {
         if (!(interface.flags() & QNetworkInterface::IsUp)
             || (interface.flags() & QNetworkInterface::IsLoopBack)) continue;
@@ -278,7 +280,7 @@ void MainWindow::updateWebRegistration()
     });
     if (!listener->listen(QHostAddress::AnyIPv4, webPort) || !server->bind(listener)) {
         delete server;
-        m_webRegistrationLink->setText(QStringLiteral("网页登记端口 %1 无法监听").arg(webPort));
+        m_webRegistrationLink->setRegistrationLinks(QStringLiteral("网页登记端口 %1 无法监听").arg(webPort));
     } else {
         m_webRegistration = server;
         for (const auto &address : addresses) {
@@ -288,10 +290,13 @@ void MainWindow::updateWebRegistration()
                 if (!names.values(QSsl::IpAddressEntry).contains(address)) continue;
             }
             const auto url = QStringLiteral("%1://%2:%3/").arg(secure ? QStringLiteral("https") : QStringLiteral("http"), address).arg(webPort);
-            links.append(QStringLiteral("<a href=\"%1\">%1</a>").arg(url));
+            links.append(QUrl(url));
         }
+        const bool hasLanLink = std::any_of(links.cbegin(), links.cend(), [](const QUrl &url) {
+            return !QHostAddress(url.host()).isLoopback();
+        });
         const QString hint = !secure ? QStringLiteral("网页登记（手机需配置 HTTPS）")
-            : links.size() <= 1 ? QStringLiteral("网页登记（证书需包含当前局域网 IP）")
+            : !hasLanLink ? QStringLiteral("网页登记（证书需包含当前局域网 IP）")
                                 : QStringLiteral("网页登记（HTTPS）");
         QString redirectHint;
         if (secure) {
@@ -319,7 +324,7 @@ void MainWindow::updateWebRegistration()
                 redirectHint = QStringLiteral("　HTTP 跳转端口 %1 无法监听").arg(redirectPort);
             }
         }
-        m_webRegistrationLink->setText(QStringLiteral("%1　%2%3").arg(hint, links.join(QStringLiteral("　")), redirectHint));
+        m_webRegistrationLink->setRegistrationLinks(hint, links, redirectHint);
     }
     m_webRegistrationLink->show();
 }

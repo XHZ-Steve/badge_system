@@ -22,6 +22,7 @@ class QComboBox;
 class QLineEdit;
 class QProcess;
 class QHttpServer;
+class RegistrationQrLink;
 class QPushButton;
 class QLabel;
 class QSpinBox;
@@ -218,7 +219,7 @@ private:
     void refreshPendingPayments();
     QTableWidget *m_pendingPaymentTable = nullptr;
     QHttpServer *m_webRegistration = nullptr;
-    QLabel *m_webRegistrationLink = nullptr;
+    RegistrationQrLink *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;
     bool m_faceIndexPending = false;
     void buildPersonnelPage();
