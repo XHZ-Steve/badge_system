@@ -32,9 +32,9 @@ with tempfile.TemporaryDirectory() as directory:
                              input=image, capture_output=True, check=True, timeout=30)
         return json.loads(run.stdout)
 
-    def live(*frames):
+    def live(*frames, mode="live"):
         data = b"".join(base64.b64encode(frame) + b"\n" for frame in frames)
-        run = subprocess.run([sys.executable, str(worker), str(database), str(models), "live"],
+        run = subprocess.run([sys.executable, str(worker), str(database), str(models), mode],
                              input=data, capture_output=True, check=True, timeout=30)
         ready, *replies = [json.loads(line) for line in run.stdout.splitlines()]
         assert ready == {"ready": True} and len(replies) == len(frames)
@@ -76,6 +76,16 @@ with tempfile.TemporaryDirectory() as directory:
     wide = cv2.resize(wide, (960, round(wide.shape[0] * scale)))
     camera_frame = cv2.imencode(".jpg", wide, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
     assert lookup(camera_frame)["student"]["id"] == live(camera_frame)[0]["student"]["id"] == 1
+    corners = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+    angled = corners + np.float32([[30, 20], [-20, 48], [-40, -12], [15, -36]])
+    printed = cv2.warpPerspective(image, cv2.getPerspectiveTransform(corners, angled), (width, height),
+                                  borderValue=(225, 225, 225))
+    printed = cv2.GaussianBlur(printed, (5, 5), 0.9)
+    printed = cv2.convertScaleAbs(printed, alpha=0.58, beta=38)
+    simulated_print = cv2.imencode(".jpg", printed, [cv2.IMWRITE_JPEG_QUALITY, 78])[1].tobytes()
+    match, no_face = live(simulated_print, blank, mode="printed-photo")
+    assert match["student"]["id"] == 1 and match["student"]["photo_path"] == "portrait.jpg", match
+    assert len(match["boxes"]) == 1 and "error" in no_face and not no_face["boxes"]
     def burst(*frames):
         data = json.dumps([base64.b64encode(frame).decode() for frame in frames]).encode()
         run = subprocess.run([sys.executable, str(worker), str(database), str(models), "web-burst"],
@@ -94,6 +104,7 @@ with tempfile.TemporaryDirectory() as directory:
         db.execute("INSERT INTO students VALUES (3, 'Duplicate', 'A', 'B', '', '', 'portrait.jpg')")
     assert "相似" in lookup()["error"]
     assert "相似" in live(query)[0]["error"]
+    assert "相似" in live(simulated_print, mode="printed-photo")[0]["error"]
     assert "相似" in burst(query, query, camera_frame)["error"]
     assert "相似" in burst(query, query, camera_frame, query, blank)["error"]
     with closing(sqlite3.connect(database)) as db, db:

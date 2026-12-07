@@ -144,10 +144,14 @@ void MainWindow::buildBadgePage()
         m_selectAllBadge = new QPushButton(QStringLiteral("全选"));
         m_clearBadge = new QPushButton(QStringLiteral("清空选择"));
         m_batchEditBtn = new QPushButton(QStringLiteral("编辑学生"));
+        auto *photoRecognition = new QPushButton(QStringLiteral("照片识别"));
+        photoRecognition->setObjectName(QStringLiteral("badgePhotoRecognition"));
+        photoRecognition->setToolTip(QStringLiteral("用摄像头识别实体照片，确认后勾选对应胸卡"));
         btnRow1->addWidget(m_selectAllBadge);
         btnRow1->addWidget(m_clearBadge);
         btnRow1->addWidget(m_batchEditBtn);
         btnRow1->addStretch(1);
+        btnRow1->addWidget(photoRecognition);
         m_exportSelectedBtn = new QPushButton(QStringLiteral("导出选中"));
         m_printBtn = new QPushButton(QStringLiteral("打印"));
         btnRow1->addWidget(m_exportSelectedBtn);
@@ -421,6 +425,7 @@ void MainWindow::buildBadgePage()
         connect(m_browsePhotoBtn, &QPushButton::clicked, this, &MainWindow::onBrowsePhotoDir);
         connect(m_exportSelectedBtn, &QPushButton::clicked, this, &MainWindow::onExportSingle);
         connect(m_printBtn, &QPushButton::clicked, this, &MainWindow::onPrint);
+        connect(photoRecognition, &QPushButton::clicked, this, &MainWindow::makeBadgeByPhoto);
         connect(m_batchEditBtn, &QPushButton::clicked, this, &MainWindow::onBatchEdit);
         connect(m_selectAllBadge, &QPushButton::clicked, this, [this]{
             m_badgeTable->blockSignals(true);

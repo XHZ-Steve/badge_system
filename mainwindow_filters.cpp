@@ -7,7 +7,9 @@
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QFutureWatcher>
+#include <QSignalBlocker>
 #include <QtConcurrent>
+#include <algorithm>
 
 // ========== TAB2 胸卡制作 ==========
 void MainWindow::prepareFiltersForEditedStudent(const Student &student)
@@ -195,6 +197,17 @@ void MainWindow::onBadgeBoardingChanged() { onBadgeClassChanged(); }
 
 void MainWindow::onBadgeNameChanged() { refreshBadgeList(); }
 
+void MainWindow::selectRecognizedBadge(const Student &student)
+{
+    m_badgeSearchTimer.stop();
+    m_pendingBadgeNames.clear();
+    prepareFiltersForEditedStudent(student);
+    const QSignalBlocker blocker(m_badgeNameCombo);
+    m_badgeNameCombo->setCurrentIndex(m_badgeNameCombo->findData(student.name));
+    m_pendingPhotoBadgeId = student.id;
+    refreshBadgeList();
+}
+
 // 胸卡制作页列表刷新: 后台线程查询(SQLite 独立连接), 完成后回到主线程重建表格,
 // 避免大数据量下界面卡死; generation 计数器丢弃过期结果(用户快速输入时)
 void MainWindow::refreshBadgeList()
@@ -207,6 +220,7 @@ void MainWindow::refreshBadgeList()
 
     const int gen = ++m_searchGeneration;
     const QString dbPath = m_dbPath;
+    const int photoId = m_pendingPhotoBadgeId;
     auto *watcher = new QFutureWatcher<QVector<Student>>(this);
     connect(watcher, &QFutureWatcher<QVector<Student>>::finished, this,
             [this, watcher, gen]() {
@@ -215,7 +229,13 @@ void MainWindow::refreshBadgeList()
                 if (gen != m_searchGeneration) return; // 已过期, 丢弃
                 applyBadgeList(list);
             });
-    watcher->setFuture(QtConcurrent::run([dbPath, departments, classes, boarding, name, kw]() {
+    watcher->setFuture(QtConcurrent::run([dbPath, departments, classes, boarding, name, kw, photoId]() {
+        if (photoId > 0) {
+            const auto rows = DbManager::queryBackground(dbPath, QString(), QString(), QString(), QString(), name);
+            const auto match = std::find_if(rows.cbegin(), rows.cend(),
+                                            [photoId](const Student &student) { return student.id == photoId; });
+            return match == rows.cend() ? QVector<Student>{} : QVector<Student>{*match};
+        }
         QVector<Student> rows = DbManager::queryBackground(dbPath, QString(), QString(), boarding, kw, name);
         if (departments.isEmpty() && classes.isEmpty()) return rows;
         QVector<Student> filtered;

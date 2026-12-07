@@ -1137,7 +1137,10 @@ void MainWindow::onRedoPersonnel()
 // 后台搜索结果落地到胸卡列表
 void MainWindow::applyBadgeList(const QVector<Student> &list)
 {
-    const QSet<int> checkedIds = StudentTableUtils::checkedStudentIds(m_badgeTable);
+    const int photoId = m_pendingPhotoBadgeId;
+    m_pendingPhotoBadgeId = 0;
+    const QSet<int> checkedIds = photoId > 0 ? QSet<int>{photoId}
+                                            : StudentTableUtils::checkedStudentIds(m_badgeTable);
     const int activeId = StudentTableUtils::currentStudentId(m_badgeTable);
     const bool sortingWasEnabled = m_badgeTable->isSortingEnabled();
     const int sortSection = m_badgeTable->horizontalHeader()->sortIndicatorSection();
@@ -1181,7 +1184,7 @@ void MainWindow::applyBadgeList(const QVector<Student> &list)
                                .arg(checkedCnt));
     }
     // 指定姓名时列表通常只有 1 条, 自动打勾便于直接导出
-    if (!comboFilterValue(m_badgeNameCombo, QString()).isEmpty() && list.size() == 1)
+    if (photoId == 0 && !comboFilterValue(m_badgeNameCombo, QString()).isEmpty() && list.size() == 1)
         m_badgeTable->item(0, 0)->setCheckState(Qt::Checked);
     // 填充完成后恢复 ResizeToContents, 一次性重算列宽
     for (int c : resizeCols)
@@ -1192,7 +1195,7 @@ void MainWindow::applyBadgeList(const QVector<Student> &list)
     }
     m_badgeTable->blockSignals(false);
     // 刷新后仍定位原学生；原学生不在当前筛选结果时才回退到第一行。
-    const int focusId = m_pendingBadgeFocusId > 0 ? m_pendingBadgeFocusId : activeId;
+    const int focusId = photoId > 0 ? photoId : m_pendingBadgeFocusId > 0 ? m_pendingBadgeFocusId : activeId;
     const int activeRow = StudentTableUtils::rowForStudentId(m_badgeTable, focusId);
     m_pendingBadgeFocusId = 0;
     if (activeRow >= 0)
@@ -1210,6 +1213,14 @@ void MainWindow::applyBadgeList(const QVector<Student> &list)
         updateTabStatus(); // 勾选数刷新到状态栏
     updateBadgeEditButton();
     autoPreview();
+    if (photoId > 0) {
+        if (activeRow >= 0) {
+            m_badgeTable->setFocus();
+            showTempStatus(QStringLiteral("已勾选识别到的人员，可预览、导出或打印"));
+        } else {
+            showTempStatus(QStringLiteral("未能在胸卡列表中定位识别到的人员"));
+        }
+    }
 }
 
 void MainWindow::onBadgeSelectionChanged()

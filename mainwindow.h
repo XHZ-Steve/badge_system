@@ -127,6 +127,9 @@ private slots:
     void captureProofWithCamera();
     QImage captureCameraImage(const QString &title, const QString &acceptText);
     void registerByFace();
+    void makeBadgeByPhoto();
+    Student recognizeCameraPhoto(const QString &database, bool printedPhoto);
+    void selectRecognizedBadge(const Student &student);
     void editStudentById(int id, int focusField = -1); // 按 id 打开学生编辑对话框
     void copySelectedCells(QTableWidget *t);           // 复制选中的单元格值(单个或多个)
     void batchEditCells(QTableWidget *t, bool fromBadge); // 批量修改选中单元格值(需同列)
@@ -284,6 +287,7 @@ private:
     int m_filterGeneration = 0; // Tab2 筛选下拉级联后台查询代数
     int m_editFocusField = -1;  // 双击编辑时自动聚焦的字段(人员表列号, -1=不聚焦)
     QSet<QString> m_pendingBadgeNames; // 人员→胸卡联动: 待勾选学生姓名(按姓名匹配, 比 id 更可靠)
+    int m_pendingPhotoBadgeId = 0;
     int m_pendingBadgeFocusId = 0;      // 编辑后异步刷新完成时定位的学生 ID
 
     struct TaskUndoCommand {

@@ -47,16 +47,15 @@ class Encoder:
             "onnx", np.frombuffer(recognizer_data, np.uint8), empty
         )
 
-    def detect(self, data, *, recover_low_light=False):
+    def detect(self, data, *, recover_low_light=False, max_side=960):
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise FaceError("无法读取照片")
         height, width = image.shape[:2]
-        scale = min(1.0, 960 / max(height, width))
+        scale = min(1.0, max_side / max(height, width))
         if scale < 1:
             image = cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))))
-        self.detector.setInputSize((image.shape[1], image.shape[0]))
-        _, faces = self.detector.detect(image)
+        faces = self.detect_pixels(image)
         if recover_low_light and faces is None:
             height, width = image.shape[:2]
             center = image[height // 4:height - height // 4, width // 4:width - width // 4]
@@ -65,6 +64,10 @@ class Encoder:
                 lookup = np.rint(255 * (np.arange(256) / 255) ** 0.65).astype(np.uint8)
                 _, faces = self.detector.detect(cv2.LUT(image, lookup))
         return image, faces
+
+    def detect_pixels(self, image):
+        self.detector.setInputSize((image.shape[1], image.shape[0]))
+        return self.detector.detect(image)[1]
 
     def encode(self, data):
         image, faces = self.detect(data)
@@ -76,11 +79,46 @@ class Encoder:
         if min(face[2:4]) < 40:
             raise FaceError("人脸太小，请靠近摄像头")
         aligned = self.recognizer.alignCrop(image, face)
+        return self.aligned_feature(aligned)
+
+    def aligned_feature(self, aligned):
         vector = self.recognizer.feature(aligned).ravel()
         norm = np.linalg.norm(vector)
         if not np.isfinite(norm) or norm == 0:
             raise FaceError("无法提取人脸特征")
         return (vector / norm).tolist()
+
+
+def normalize_printed_contrast(image):
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    luma = lab[:, :, 0]
+    adjusted = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luma)
+    lab[:, :, 0] = cv2.addWeighted(luma, 0.35, adjusted, 0.65, 0)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def printed_photo_features(encoder, image, face):
+    if min(face[2:4]) < 40:
+        raise FaceError("照片上的人脸太小，请将照片移近摄像头")
+    aligned = encoder.recognizer.alignCrop(image, face)
+    smoothed = cv2.bilateralFilter(aligned, 5, 18, 18)
+    return [encoder.aligned_feature(aligned),
+            encoder.aligned_feature(normalize_printed_contrast(smoothed))]
+
+
+def match_printed_photo(queries, students, gallery):
+    if not students:
+        raise FaceError("索引准备中，或没有可用的人员照片")
+    similarities = np.asarray(queries, dtype=np.float32) @ gallery.T
+    scores = similarities.mean(axis=0)
+    best = int(scores.argmax())
+    if np.any(similarities.argmax(axis=1) != best):
+        raise FaceError("匹配结果不一致，请摆正照片并避开反光后重拍")
+    if scores[best] < MIN_SIMILARITY:
+        raise FaceError("未找到匹配人员，请移近照片并避开反光后重拍")
+    if len(scores) > 1 and scores[best] - np.partition(scores, -2)[-2] < MIN_MARGIN:
+        raise FaceError("有多名相似人员，请改用姓名查找")
+    return students[best]
 
 
 def photos(database):
@@ -91,7 +129,7 @@ def photos(database):
         )]
 
 
-def update_index(database, encoder, *, read_only=False, progress=None):
+def update_index(database, encoder, *, read_only=False, progress=None, include_photo_path=False):
     index = database.with_name(".face-index.json")
     previous = {}
     compatible = False
@@ -122,7 +160,8 @@ def update_index(database, encoder, *, read_only=False, progress=None):
 
     report(0)
     for done, student in enumerate(roster, 1):
-        path = Path(student.pop("photo_path"))
+        original_path = student.pop("photo_path")
+        path = Path(original_path)
         if not path.is_absolute():
             path = database.parent / path
         try:
@@ -148,6 +187,8 @@ def update_index(database, encoder, *, read_only=False, progress=None):
             if vector is None:
                 skipped += 1
             else:
+                if include_photo_path:
+                    student["photo_path"] = original_path
                 candidates.append((student, vector))
         except (OSError, FaceError):
             skipped += 1
@@ -228,33 +269,41 @@ def emit(result):
     print(json.dumps(result, ensure_ascii=True), flush=True)
 
 
-def live(database, encoder):
+def live(database, encoder, *, printed_photo=False):
     last_refresh = float("-inf")
     students = []
     vectors = None
     emit({"ready": True})
     for line in sys.stdin.buffer:
         try:
-            image, faces = encoder.detect(base64.b64decode(line.rstrip(b"\r\n"), validate=True))
+            image, faces = encoder.detect(base64.b64decode(line.rstrip(b"\r\n"), validate=True),
+                                          max_side=1280 if printed_photo else 960)
+            if printed_photo and faces is None:
+                faces = encoder.detect_pixels(normalize_printed_contrast(image))
         except (ValueError, cv2.error):
             emit({"error": "无法读取摄像头画面", "boxes": []})
             continue
         height, width = image.shape[:2]
         if faces is None:
-            emit({"boxes": []})
+            emit({"boxes": [], "error": "未找到清晰人脸，请摆正照片并避开反光"}
+                 if printed_photo else {"boxes": []})
             continue
         result = {"boxes": [[float(x / width), float(y / height), float(w / width), float(h / height)]
                             for x, y, w, h, *_ in faces]}
         try:
             if len(faces) != 1:
-                raise FaceError("请让一人进入画面")
+                raise FaceError("请让画面中只有一张照片和一张人脸" if printed_photo else "请让一人进入画面")
             if time.monotonic() - last_refresh >= 1:
-                candidates, _ = update_index(database, encoder, read_only=True)
+                candidates, _ = update_index(database, encoder, read_only=True, include_photo_path=printed_photo)
                 students = [student for student, _ in candidates]
                 vectors = np.asarray([vector for _, vector in candidates], dtype=np.float32)
                 last_refresh = time.monotonic()
-            query = np.asarray(encoder.feature(image, faces[0]), dtype=np.float32)
-            result["student"] = best_student(query, students, vectors)
+            if printed_photo:
+                result["student"] = match_printed_photo(printed_photo_features(encoder, image, faces[0]),
+                                                         students, vectors)
+            else:
+                query = np.asarray(encoder.feature(image, faces[0]), dtype=np.float32)
+                result["student"] = best_student(query, students, vectors)
         except (FaceError, OSError, sqlite3.Error, cv2.error) as error:
             result["error"] = str(error) if isinstance(error, FaceError) else "暂时无法读取人脸索引"
         emit(result)
@@ -270,8 +319,8 @@ def main():
     if mode == "index":
         candidates, skipped = update_index(database, encoder, progress=emit)
         return {"indexed": len(candidates), "skipped": skipped}
-    if mode == "live":
-        return live(database, encoder)
+    if mode in ("live", "printed-photo"):
+        return live(database, encoder, printed_photo=mode == "printed-photo")
     image = sys.stdin.buffer.read(12 * 1024 * 1024 + 1)
     if not image or len(image) > 12 * 1024 * 1024:
         raise FaceError("未收到有效的摄像头照片")
