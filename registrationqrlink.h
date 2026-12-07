@@ -13,7 +13,8 @@ class RegistrationQrLink : public QLabel
     Q_OBJECT
 public:
     explicit RegistrationQrLink(QWidget *parent = nullptr);
-    void setRegistrationLinks(const QString &prefix, const QList<QUrl> &urls = {}, const QString &suffix = {});
+    void setRegistrationLinks(const QString &prefix, const QList<QUrl> &urls = {}, const QString &suffix = {},
+                              bool enableQr = true);
 
 signals:
     void operationStatus(const QString &message);

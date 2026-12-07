@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "faceruntime.h"
 #include "registrationqrlink.h"
+#include "networkaddresses.h"
 
 #include <QFile>
 #include <QBuffer>
@@ -31,7 +32,6 @@
 #include <QTcpServer>
 #include <QtConcurrentRun>
 #include <QFuture>
-#include <algorithm>
 #include <memory>
 
 namespace {
@@ -77,8 +77,11 @@ void MainWindow::updateWebRegistration()
     const QDir tlsDir(QDir(m_databaseDir).filePath(QStringLiteral("web-tls")));
     const auto certificates = QSslCertificate::fromPath(tlsDir.filePath(QStringLiteral("certificate.pem")));
     QFile keyFile(tlsDir.filePath(QStringLiteral("key.pem")));
+    const auto now = QDateTime::currentDateTimeUtc();
+    const bool certificateCurrent = !certificates.isEmpty()
+        && certificates.first().effectiveDate() <= now && certificates.first().expiryDate() >= now;
     bool secure = false;
-    if (QSslSocket::supportsSsl() && !certificates.isEmpty() && keyFile.open(QIODevice::ReadOnly)) {
+    if (QSslSocket::supportsSsl() && certificateCurrent && keyFile.open(QIODevice::ReadOnly)) {
         const QSslKey key(&keyFile, QSsl::Rsa);
         if (!key.isNull()) {
             auto *tls = new QSslServer(server);
@@ -114,8 +117,16 @@ void MainWindow::updateWebRegistration()
         const QString host = QString::fromLatin1(req.value("Host"));
         return addresses.contains(host.section(QLatin1Char(':'), 0, 0));
     };
-    server->route("/", QHttpServerRequest::Method::Get, [allowedHost](const QHttpServerRequest &req) {
+    server->route("/", QHttpServerRequest::Method::Get, [allowedHost, secure](const QHttpServerRequest &req) {
         if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
+        if (!secure && !req.remoteAddress().isLoopback()) {
+            return QHttpServerResponse("text/html; charset=utf-8", QByteArray(
+                "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>网页登记</title><main style='max-width:34rem;margin:12vh auto;padding:0 1rem;font:1rem system-ui'>"
+                "<h1>网页登记需要 HTTPS</h1><p>已连接到管理端。请联系管理员配置并信任局域网 HTTPS 证书，"
+                "然后打开管理端显示的 HTTPS 登记地址。</p></main></html>"));
+        }
         QFile html(QStringLiteral(":/resources/web-registration.html"));
         if (!html.open(QIODevice::ReadOnly)) return QHttpServerResponse(Code::InternalServerError);
         return QHttpServerResponse("text/html; charset=utf-8", html.readAll());
@@ -283,21 +294,37 @@ void MainWindow::updateWebRegistration()
         m_webRegistrationLink->setRegistrationLinks(QStringLiteral("网页登记端口 %1 无法监听").arg(webPort));
     } else {
         m_webRegistration = server;
-        for (const auto &address : addresses) {
-            if (!secure && address != QStringLiteral("127.0.0.1")) continue;
+        const QStringList lan = localIpv4Addresses();
+        const auto certified = secure ? certificates.first().subjectAlternativeNames().values(QSsl::IpAddressEntry)
+                                      : QList<QString>{};
+        const QStringList displayAddresses = secure ? addresses : lan;
+        for (const auto &address : displayAddresses) {
             if (secure) {
-                const auto names = certificates.first().subjectAlternativeNames();
-                if (!names.values(QSsl::IpAddressEntry).contains(address)) continue;
+                if (QHostAddress(address).isLoopback() || !certified.contains(address)) continue;
             }
             const auto url = QStringLiteral("%1://%2:%3/").arg(secure ? QStringLiteral("https") : QStringLiteral("http"), address).arg(webPort);
             links.append(QUrl(url));
         }
-        const bool hasLanLink = std::any_of(links.cbegin(), links.cend(), [](const QUrl &url) {
-            return !QHostAddress(url.host()).isLoopback();
-        });
-        const QString hint = !secure ? QStringLiteral("网页登记（手机需配置 HTTPS）")
-            : !hasLanLink ? QStringLiteral("网页登记（证书需包含当前局域网 IP）")
-                                : QStringLiteral("网页登记（HTTPS）");
+        QString hint = QStringLiteral("网页登记（HTTPS）");
+        QStringList unmatched;
+        for (const auto &address : lan)
+            if (!certified.contains(address)) unmatched.append(address);
+        if (!secure) {
+            hint = !QSslSocket::supportsSsl() ? QStringLiteral("网页登记 · HTTPS 运行库不可用")
+                : !certificates.isEmpty() && !certificateCurrent ? QStringLiteral("网页登记 · HTTPS 证书已过期或尚未生效")
+                : QStringLiteral("网页登记 · 未配置有效 HTTPS 证书");
+            if (!links.isEmpty()) hint += QStringLiteral("（HTTP 仅供检查连通）");
+        } else if (links.isEmpty()) {
+            hint = QStringLiteral("网页登记 · HTTPS 证书未覆盖当前局域网 IP");
+        }
+        const bool lanRegistration = secure && !links.isEmpty();
+        const QString setupHint = !lanRegistration && !lan.isEmpty()
+            ? QStringLiteral("　为 %1 配置 HTTPS 后可用手机登记").arg(unmatched.join(QStringLiteral("、")))
+            : !lanRegistration && lan.isEmpty() ? QStringLiteral("　未检测到局域网 IP") : QString();
+        if (links.isEmpty() && (!secure || certified.contains(QStringLiteral("127.0.0.1")))) {
+            links.append(QUrl(QStringLiteral("%1://127.0.0.1:%2/")
+                        .arg(secure ? QStringLiteral("https") : QStringLiteral("http")).arg(webPort)));
+        }
         QString redirectHint;
         if (secure) {
             auto *redirect = new QHttpServer(server);
@@ -305,7 +332,6 @@ void MainWindow::updateWebRegistration()
             auto redirectConfig = config;
             redirectConfig.setMaximumBodySize(4096);
             redirect->setConfiguration(redirectConfig);
-            const auto certified = certificates.first().subjectAlternativeNames().values(QSsl::IpAddressEntry);
             redirect->route("/", QHttpServerRequest::Method::Get, [addresses, certified, webPort](const QHttpServerRequest &req) {
                 const auto host = QString::fromLatin1(req.value("Host")).section(QLatin1Char(':'), 0, 0);
                 if (!addresses.contains(host) || !certified.contains(host))
@@ -324,7 +350,7 @@ void MainWindow::updateWebRegistration()
                 redirectHint = QStringLiteral("　HTTP 跳转端口 %1 无法监听").arg(redirectPort);
             }
         }
-        m_webRegistrationLink->setRegistrationLinks(hint, links, redirectHint);
+        m_webRegistrationLink->setRegistrationLinks(hint, links, setupHint + redirectHint, lanRegistration);
     }
     m_webRegistrationLink->show();
 }

@@ -18,6 +18,7 @@
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QImageCapture>
+#include <QHBoxLayout>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QLabel>
@@ -221,10 +222,6 @@ void MainWindow::registerByFace()
     const quint16 port = m_netClient->port();
     const QString localDatabase = QDir(m_databaseDir).filePath(QStringLiteral("students.db"));
     const bool useLocal = isLocalFaceHost(host) && QFileInfo(localDatabase).isFile() && faceRuntime().ready();
-    if (!useLocal && QMessageBox::question(this, title,
-            QStringLiteral("识别期间，摄像头抽样画面会通过未加密的局域网连接发送给 %1:%2。请确认当前网络和管理端可信。")
-                .arg(host).arg(port), QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
-        != QMessageBox::Yes) return;
     const Student student = recognizeCameraPhoto(useLocal ? localDatabase : QString(), false);
     if (student.id <= 0 || !m_netClient || !m_netClient->isReady()
         || m_netClient->host() != host || m_netClient->port() != port) return;
@@ -379,13 +376,26 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     status->setWordWrap(true);
     layout->addWidget(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    auto *still = buttons->addButton(QStringLiteral("拍照识别"), QDialogButtonBox::ActionRole);
-    still->setEnabled(false);
-    auto *use = buttons->addButton(printedPhoto ? QStringLiteral("选中制作") : QStringLiteral("填入登记表"),
+    QPushButton *still = nullptr;
+    if (printedPhoto) {
+        still = buttons->addButton(QStringLiteral("拍照识别"), QDialogButtonBox::ActionRole);
+        still->setEnabled(false);
+    }
+    auto *use = buttons->addButton(printedPhoto ? QStringLiteral("选中制作") : QStringLiteral("填入信息"),
                                    QDialogButtonBox::AcceptRole);
+    if (remote) {
+        auto *remoteInfo = new QLabel(QStringLiteral("远程识别"));
+        remoteInfo->setToolTip(QStringLiteral("摄像头抽样画面经未加密的局域网连接发送给 %1:%2")
+                                  .arg(m_netClient->host()).arg(m_netClient->port()));
+        auto *footer = new QHBoxLayout;
+        footer->addWidget(remoteInfo);
+        footer->addWidget(buttons, 1);
+        layout->addLayout(footer);
+    } else {
+        layout->addWidget(buttons);
+    }
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     use->setEnabled(false);
-    layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(use, &QPushButton::clicked, &dialog, &QDialog::accept);
 
@@ -396,7 +406,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     QMediaCaptureSession capture;
     capture.setCamera(&camera);
     capture.setVideoSink(&sink);
-    capture.setImageCapture(&stillCapture);
+    if (still) capture.setImageCapture(&stillCapture);
     QElapsedTimer submitted;
     QTimer expiry;
     expiry.setSingleShot(true);
@@ -476,7 +486,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     connect(&process, &QProcess::finished, &dialog, [&] {
         expiry.stop();
         ready = false;
-        still->setEnabled(false);
+        if (still) still->setEnabled(false);
         clearMatch();
         if (status->text().startsWith(QStringLiteral("正在")) || process.exitCode() != 0) {
             const auto error = process.readAllStandardError();
@@ -508,14 +518,15 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         return inFlight;
     };
     auto updateStillButton = [&] {
-        const bool canCapture = stillCapture.isReadyForCapture() || ((printedPhoto || remote) && !preview->frame.isNull());
+        if (!still) return;
+        const bool canCapture = stillCapture.isReadyForCapture() || !preview->frame.isNull();
         still->setEnabled(ready && canCapture
                           && !waitingForStill && !stillInFlight);
     };
     connect(&stillCapture, &QImageCapture::readyForCaptureChanged, &dialog, updateStillButton);
-    connect(still, &QPushButton::clicked, &dialog, [&] {
+    if (still) connect(still, &QPushButton::clicked, &dialog, [&] {
         const bool highResolution = stillCapture.isReadyForCapture();
-        if (!highResolution && ((!printedPhoto && !remote) || preview->frame.isNull())) return;
+        if (!highResolution && preview->frame.isNull()) return;
         clearMatch();
         expiry.stop();
         holdStillResult = false;
@@ -635,7 +646,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         if (image.isNull() || holdStillResult) return;
         preview->frame = image;
         preview->update();
-        if (printedPhoto || remote) updateStillButton();
+        if (printedPhoto) updateStillButton();
         if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (remote ? 500 : printedPhoto ? 220 : 100))) return;
         sendImage(image);
     });

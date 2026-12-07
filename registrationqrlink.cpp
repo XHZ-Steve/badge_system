@@ -79,7 +79,8 @@ RegistrationQrLink::RegistrationQrLink(QWidget *parent)
     });
 }
 
-void RegistrationQrLink::setRegistrationLinks(const QString &prefix, const QList<QUrl> &urls, const QString &suffix)
+void RegistrationQrLink::setRegistrationLinks(const QString &prefix, const QList<QUrl> &urls,
+                                              const QString &suffix, bool enableQr)
 {
     m_openTimer.stop();
     m_closeTimer.stop();
@@ -89,7 +90,7 @@ void RegistrationQrLink::setRegistrationLinks(const QString &prefix, const QList
     QStringList links;
     for (const auto &url : urls) {
         const QHostAddress address(url.host());
-        if (!address.isNull() && !address.isLoopback()) m_urls.append(url);
+        if (enableQr && !address.isNull() && !address.isLoopback()) m_urls.append(url);
         const QString text = url.toString().toHtmlEscaped();
         links.append(QStringLiteral("<a href=\"%1\">%1</a>").arg(text));
     }
