@@ -361,35 +361,46 @@ void MainWindow::confirmWebRegistrationPayment()
     const auto *item = m_pendingPaymentTable->item(m_pendingPaymentTable->currentRow(), 0);
     if (!item) return;
     auto task = m_db.printTask(item->data(Qt::UserRole).toString());
-    if (task.status != pendingPayment || task.source != webSource) {
-        showTempStatus(QStringLiteral("请选择一条待付款的网页登记"));
+    if (task.status != pendingPayment || task.paid) {
+        showTempStatus(QStringLiteral("请选择一条待付款登记"));
         return;
     }
     if (showPaymentDialog(task) != 1) return;
     task = m_db.printTask(task.taskKey);
-    if (m_role != 0 || task.status != pendingPayment || task.source != webSource) return;
-    if (m_db.get(task.studentId).id <= 0) {
-        QMessageBox::warning(this, webSource, QStringLiteral("人员档案已不存在，请核对登记记录。"));
-        return;
-    }
+    if (m_role != 0 || task.status != pendingPayment || task.paid) return;
+    const bool linked = m_db.get(task.studentId).id > 0;
     const bool change = task.reason == QStringLiteral("更改住宿/走读") || task.reason == QStringLiteral("更换班级");
     if (change && !QFile::exists(task.proofPath)) {
-        QMessageBox::warning(this, webSource, QStringLiteral("证明照片缺失，请核对后重新登记。"));
+        QMessageBox::warning(this, QStringLiteral("确认付款"), QStringLiteral("证明照片缺失，请核对后重新登记。"));
         return;
     }
     QSqlQuery update(m_db.database());
-    update.prepare(QStringLiteral("UPDATE print_tasks SET paid=1, status=? WHERE task_key=? AND status=? AND source=?"));
-    update.addBindValue(change ? QStringLiteral("待审核") : QStringLiteral("待打印"));
+    const QString status = !linked ? QStringLiteral("待关联")
+                                  : change ? QStringLiteral("待审核") : QStringLiteral("待打印");
+    update.prepare(QStringLiteral("UPDATE print_tasks SET paid=1, status=? WHERE task_key=? AND status=? AND paid=0"));
+    update.addBindValue(status);
     update.addBindValue(task.taskKey);
     update.addBindValue(pendingPayment);
-    update.addBindValue(webSource);
     if (!update.exec() || update.numRowsAffected() != 1) {
-        QMessageBox::warning(this, webSource, QStringLiteral("付款状态保存失败"));
+        QMessageBox::warning(this, QStringLiteral("确认付款"), QStringLiteral("付款状态保存失败"));
         return;
     }
-    logOperation(QStringLiteral("确认网页登记付款"), task.name);
+    if (m_netServer && !task.slaveId.isEmpty()) {
+        auto reply = TaskProto::makeTaskStatus(task.taskKey, status, QString());
+        reply.insert(QStringLiteral("paid"), true);
+        m_netServer->pushToSlave(task.slaveId, reply);
+    }
+    logOperation(QStringLiteral("确认登记付款"), task.name);
     refreshPrintTasks();
-    showTempStatus(QStringLiteral("网页登记付款状态已更新"));
+    showTempStatus(QStringLiteral("登记付款状态已更新"));
+    if (!linked) {
+        ConflictItem pending;
+        pending.task = m_db.printTask(task.taskKey);
+        pending.candidates = m_db.findStudentsByName(task.name);
+        pending.type = pending.candidates.isEmpty() ? 1 : 2;
+        m_conflictQueue.append(pending);
+        processNextConflict();
+    }
 }
 
 void MainWindow::refreshPendingPayments()

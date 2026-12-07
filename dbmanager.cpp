@@ -1507,11 +1507,13 @@ bool DbManager::upsertPrintTask(const TaskProto::PrintTask &t)
 {
     if (t.taskKey.isEmpty()) { m_lastError = QStringLiteral("task_key 为空"); return false; }
     QString acc = t.accessories.join(QStringLiteral(","));
-    // SQLite UPSERT: 冲突时只更新信息字段, 保留已有 status/finished_at (避免重发覆盖状态)
+    // 同一记录确认付款时推进状态，其余重发保留已有状态和完成时间。
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "INSERT INTO print_tasks(%1) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(task_key) DO UPDATE SET"
+        " status=CASE WHEN print_tasks.paid=0 AND print_tasks.status='待付款' AND excluded.paid=1"
+        " THEN excluded.status ELSE print_tasks.status END,"
         " name=excluded.name, class_name=excluded.class_name,"
         " department=excluded.department, gender=excluded.gender,"
         " boarding=excluded.boarding, accessories=excluded.accessories,"

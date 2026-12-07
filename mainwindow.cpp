@@ -2904,10 +2904,15 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
 {
     TaskProto::PrintTask t = TaskProto::taskFromJson(msg.value(QStringLiteral("task")).toObject());
     if (t.taskKey.isEmpty()) t.taskKey = TaskProto::newTaskKey();
-    if (!t.paid) {
+    const TaskProto::PrintTask previousTask = m_db.printTask(t.taskKey);
+    if (!previousTask.taskKey.isEmpty()
+        && (previousTask.slaveId != slaveId || previousTask.paid
+            || previousTask.status == QStringLiteral("已覆盖") || previousTask.status == QStringLiteral("已完成"))) {
         if (m_netServer)
             m_netServer->pushToSlave(slaveId, TaskProto::makeAckTask(
-                t.taskKey, false, QString(), QStringLiteral("任务尚未确认付款")));
+                t.taskKey, previousTask.slaveId == slaveId,
+                previousTask.slaveId == slaveId ? previousTask.status : QString(),
+                QStringLiteral("登记记录来源不一致")));
         return;
     }
     if (reasonRequiresProof(t.reason)) {
@@ -2955,8 +2960,7 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
                                                                      QStringLiteral("姓名为空")));
         return;
     }
-    if (t.status.isEmpty() || t.status == QStringLiteral("已提交"))
-        t.status = QStringLiteral("待打印");
+    t.status = QStringLiteral("待打印");
     t.slaveId = slaveId;
     if (t.source.isEmpty() && m_netServer) t.source = m_netServer->slaveName(slaveId);
     if (t.source.isEmpty()) t.source = slaveId;
@@ -3011,6 +3015,23 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
         t.status = QStringLiteral("待关联");
         if (item.type != 2)
             item.type = 1; // 按 专业部+班级+姓名 都查无此人: 真的是新学生
+    }
+
+    if (!t.paid) {
+        t.status = QStringLiteral("待付款");
+        const bool saved = m_db.upsertPrintTask(t);
+        if (!saved && previousTask.taskKey.isEmpty() && !t.proofPath.isEmpty()) QFile::remove(t.proofPath);
+        if (m_netServer)
+            m_netServer->pushToSlave(slaveId, TaskProto::makeAckTask(
+                t.taskKey, saved, saved ? t.status : QString(), saved ? QString() : m_db.lastError()));
+        if (saved) {
+            if (!previousTask.proofPath.isEmpty() && previousTask.proofPath != t.proofPath)
+                deleteManagedProofImage(previousTask.proofPath);
+            refreshPrintTasks();
+            logOperation(QStringLiteral("收到桌面待付款登记"), t.name);
+            showTempStatus(QStringLiteral("已收到待付款登记"));
+        }
+        return;
     }
     if (item.type >= 0) m_conflictQueue.append(item);
 
@@ -3067,11 +3088,13 @@ void MainWindow::handleMasterSync(const QString &slaveId, const QJsonObject &msg
         QJsonObject u;
         u.insert(QStringLiteral("task_key"), key);
         TaskProto::PrintTask t = m_db.printTask(key);
-        if (t.taskKey.isEmpty()) {
+        if (t.taskKey.isEmpty() || (t.slaveId == slaveId && !t.paid
+            && v.toObject().value(QStringLiteral("status")).toString() != QStringLiteral("待付款"))) {
             u.insert(QStringLiteral("status"), QStringLiteral("resend")); // 主机没有: 让从机重发
-        } else {
+        } else if (t.slaveId == slaveId) {
             u.insert(QStringLiteral("status"), t.status);
             u.insert(QStringLiteral("finished_at"), t.finishedAt);
+            u.insert(QStringLiteral("paid"), t.paid);
         }
         updates.append(u);
     }
@@ -3796,7 +3819,8 @@ void MainWindow::showRegistrationSuccess(const QString &name, bool paid, bool on
     const QString state = paid
         ? (online ? QStringLiteral("已付款并提交至管理端")
                   : QStringLiteral("已付款，记录将在联网后自动提交"))
-        : QStringLiteral("已保存为未付款记录，可在“登记记录”中继续处理");
+        : (online ? QStringLiteral("待付款登记已发送至管理端")
+                  : QStringLiteral("待付款登记已保存，连接后自动同步"));
     m_regSuccessBanner->setText(
         QStringLiteral("✓ 登记成功\n%1 · %2").arg(name, state));
     m_regSuccessBanner->show();
@@ -3923,7 +3947,7 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
                        undoBefore, {savedTask});
     for (const TaskProto::PrintTask &old : std::as_const(removedDuplicates))
         deleteManagedProofImage(old.proofPath);
-    if (task.paid && online) m_netClient->sendSubmitTask(task);
+    if (online) m_netClient->sendSubmitTask(task);
 
     refreshRegRecords();
     logOperation(task.paid ? QStringLiteral("付款并提交登记") : QStringLiteral("暂存待付款登记"),
@@ -3935,7 +3959,8 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
         showTempStatus(online ? QStringLiteral("「%1」已付款并发送至管理端").arg(task.name)
                               : QStringLiteral("已确认付款，登记已保存，连接后自动同步"));
     } else {
-        showTempStatus(QStringLiteral("未付款记录已暂存在登记端，双击该记录可继续付款"));
+        showTempStatus(online ? QStringLiteral("待付款登记已发送至管理端")
+                              : QStringLiteral("待付款登记已保存，连接后自动同步"));
     }
     showRegistrationSuccess(task.name, task.paid, online);
 
@@ -4237,7 +4262,7 @@ void MainWindow::onResendRegRecords()
         auto *it = m_regTable->item(r, 0);
         if (!it || it->checkState() != Qt::Checked) continue;
         TaskProto::PrintTask t = m_db.printTask(it->data(Qt::UserRole).toString());
-        if (t.taskKey.isEmpty() || !t.paid || t.status == QStringLiteral("已完成")) continue;
+        if (t.taskKey.isEmpty() || t.status == QStringLiteral("已完成")) continue;
         QString proofError;
         if (!prepareRegistrationProof(&t, m_databaseDir, &proofError)) {
             logOperation(QStringLiteral("重发登记失败"),
@@ -4248,7 +4273,7 @@ void MainWindow::onResendRegRecords()
         ++n;
     }
     if (n == 0)
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("没有已付款且可重发的记录"));
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("没有可重发的登记记录"));
     else {
         logOperation(QStringLiteral("重发登记"), QStringLiteral("%1 条").arg(n));
         showTempStatus(QStringLiteral("已向管理端重发 %1 条记录（按任务号去重）").arg(n));
@@ -4331,6 +4356,14 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
             const QString key = o.value(QStringLiteral("task_key")).toString();
             const QString st = o.value(QStringLiteral("status")).toString();
             if (key.isEmpty()) continue;
+            if (o.value(QStringLiteral("paid")).toBool()) {
+                auto local = m_db.printTask(key);
+                if (!local.taskKey.isEmpty() && !local.paid) {
+                    local.paid = true;
+                    local.status = st;
+                    if (m_db.upsertPrintTask(local)) changed = true;
+                }
+            }
             if (st == QStringLiteral("已覆盖")) {
                 TaskProto::PrintTask old = m_db.printTask(key);
                 if (!old.taskKey.isEmpty()) {
@@ -4349,7 +4382,7 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
             } else if (st == QStringLiteral("resend")) {
                 // 主机没有该任务 (如主机重装): 重发完整登记
                 TaskProto::PrintTask lt = m_db.printTask(key);
-                if (!lt.taskKey.isEmpty() && lt.paid && m_netClient) {
+                if (!lt.taskKey.isEmpty() && m_netClient) {
                     QString proofError;
                     if (!prepareRegistrationProof(&lt, m_databaseDir, &proofError)) {
                         logOperation(QStringLiteral("自动重发登记失败"),
@@ -4357,7 +4390,7 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
                         continue;
                     }
                     m_netClient->sendSubmitTask(lt);
-                    m_db.updatePrintTaskStatus(key, QStringLiteral("已提交"));
+                    if (lt.paid) m_db.updatePrintTaskStatus(key, QStringLiteral("已提交"));
                     changed = true;
                 }
             }
@@ -4379,9 +4412,18 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
         const QString key = msg.value(QStringLiteral("task_key")).toString();
         if (msg.value(QStringLiteral("ok")).toBool()) {
             TaskProto::PrintTask lt = m_db.printTask(key);
-            if (!lt.taskKey.isEmpty() && lt.status != QStringLiteral("已完成")
-                && lt.status != QStringLiteral("已提交")) {
-                m_db.updatePrintTaskStatus(key, QStringLiteral("已提交"));
+            const QString status = msg.value(QStringLiteral("status")).toString();
+            if (status == QStringLiteral("已覆盖") && !lt.taskKey.isEmpty()) {
+                if (m_db.deletePrintTask(key)) deleteManagedProofImage(lt.proofPath);
+                refreshRegRecords();
+            } else if (!lt.taskKey.isEmpty() && status != QStringLiteral("待付款") && !status.isEmpty()
+                       && lt.status != QStringLiteral("已完成")) {
+                if (!lt.paid) {
+                    lt.paid = true;
+                    lt.status = status;
+                    m_db.upsertPrintTask(lt);
+                }
+                m_db.updatePrintTaskStatus(key, status == QStringLiteral("已完成") ? status : QStringLiteral("已提交"));
                 refreshRegRecords();
             }
         } else {
@@ -4401,6 +4443,14 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
                 deleteManagedProofImage(old.proofPath);
             }
         } else {
+            if (msg.value(QStringLiteral("paid")).toBool()) {
+                auto task = m_db.printTask(key);
+                if (!task.taskKey.isEmpty() && !task.paid) {
+                    task.paid = true;
+                    task.status = st;
+                    m_db.upsertPrintTask(task);
+                }
+            }
             m_db.updatePrintTaskStatus(key, st, msg.value(QStringLiteral("finished_at")).toString());
         }
         refreshRegRecords();
@@ -4446,7 +4496,7 @@ QVector<QPair<QString, QString>> MainWindow::localTaskPairs() const
 {
     QVector<QPair<QString, QString>> out;
     for (const auto &t : m_db.printTasks()) {
-        if (t.paid) out.append({t.taskKey, t.status});
+        out.append({t.taskKey, t.status});
     }
     return out;
 }
