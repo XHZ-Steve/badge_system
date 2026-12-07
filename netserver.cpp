@@ -96,18 +96,29 @@ void NetServer::onNewConnection()
         m_lastSeen.insert(s, QDateTime::currentSecsSinceEpoch());
         connect(s, &QTcpSocket::readyRead, this, &NetServer::onReadyRead);
         connect(s, &QTcpSocket::disconnected, this, &NetServer::onSocketDisconnected);
+        if (s->state() != QAbstractSocket::ConnectedState) {
+            dropSocket(s);
+            continue;
+        }
+        if (s->bytesAvailable() > 0) readPendingFrames(s);
     }
 }
 
 void NetServer::onReadyRead()
 {
     auto *s = qobject_cast<QTcpSocket*>(sender());
-    if (!s) return;
+    if (s) readPendingFrames(s);
+}
+
+void NetServer::readPendingFrames(QTcpSocket *s)
+{
+    if (!m_ids.contains(s)) return;
     m_lastSeen.insert(s, QDateTime::currentSecsSinceEpoch());
     while (s->canReadLine()) {
         QByteArray line = s->readLine();
         if (line.size() > TaskProto::MAX_FRAME_BYTES) { dropSocket(s); return; }
         handleLine(s, line);
+        if (!m_ids.contains(s)) return;
     }
     // 与客户端一样限制“尚未收到换行符”的半帧, 防止缓冲无限增长。
     if (s->bytesAvailable() > TaskProto::MAX_FRAME_BYTES)
@@ -133,6 +144,15 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
         QString name = msg.value(QStringLiteral("slave_name")).toString();
         if (name.isEmpty()) name = id.left(13);
 
+        const QString registeredId = m_ids.value(s);
+        if (!registeredId.isEmpty()) {
+            if (registeredId == id) {
+                sendTo(s, TaskProto::makeWelcome(TaskProto::PROTO_VERSION, TaskProto::nowString()));
+                s->flush();
+            }
+            return;
+        }
+
         // 同一 slaveId 旧连接仍在线: 顶掉旧连接
         QTcpSocket *old = m_byId.value(id, nullptr);
         if (old && old != s) dropSocket(old);
@@ -143,6 +163,7 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
         m_byId.insert(id, s);
         sendTo(s, TaskProto::makeWelcome(TaskProto::PROTO_VERSION,
                                          TaskProto::nowString()));
+        s->flush();
         emit slaveConnected(id, name, s->peerAddress().toString());
         return;
     }

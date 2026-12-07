@@ -39,6 +39,7 @@ private slots:
 
 private:
     void handleLine(QTcpSocket *s, const QByteArray &line);
+    void readPendingFrames(QTcpSocket *s);
     void sendTo(QTcpSocket *s, const QJsonObject &msg);
     void dropSocket(QTcpSocket *s);
 

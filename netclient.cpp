@@ -37,13 +37,16 @@ NetClient::NetClient(QObject *parent) : QObject(parent)
     m_sock = new QTcpSocket(this);
     m_sock->setProxy(QNetworkProxy::NoProxy);
     m_handshakeTimer.setSingleShot(true);
+    m_helloRetryTimer.setInterval(1200);
+    connect(&m_helloRetryTimer, &QTimer::timeout, this, &NetClient::sendHello);
     connect(&m_handshakeTimer, &QTimer::timeout, this, [this] {
         const bool connected = m_sock->state() == QAbstractSocket::ConnectedState;
+        m_helloRetryTimer.stop();
         m_restarting = true;
         m_sock->abort();
         m_restarting = false;
         if (!m_userStopped) scheduleReconnect();
-        setStateText(connected ? QStringLiteral("该端口没有管理端响应，请核对端口")
+        setStateText(connected ? QStringLiteral("%1:%2 未完成握手，请核对登记端连接地址").arg(m_host).arg(m_port)
                                : QStringLiteral("连接超时，请检查同网连接及管理端防火墙"));
     });
     connect(m_sock, &QTcpSocket::connected, this, &NetClient::onConnected);
@@ -58,6 +61,7 @@ NetClient::~NetClient()
     m_userStopped = true;
     m_reconnectTimer.stop();
     m_handshakeTimer.stop();
+    m_helloRetryTimer.stop();
     if (m_sock) m_sock->abort();
 }
 
@@ -101,6 +105,7 @@ void NetClient::startConnection(bool resetBackoff)
         m_backoffIdx = 0;      // 只有用户主动连接时重置; 自动重连必须保留退避进度
     m_reconnectTimer.stop();
     m_handshakeTimer.stop();
+    m_helloRetryTimer.stop();
     m_restarting = true;
     m_sock->abort();
     m_restarting = false;
@@ -116,6 +121,7 @@ void NetClient::disconnectFromServer()
     m_userStopped = true;
     m_reconnectTimer.stop();
     m_handshakeTimer.stop();
+    m_helloRetryTimer.stop();
     if (m_sock->state() != QAbstractSocket::UnconnectedState)
         m_sock->abort();
     m_welcomed = false;
@@ -125,10 +131,20 @@ void NetClient::disconnectFromServer()
 void NetClient::onConnected()
 {
     m_welcomed = false;
-    setStateText(QStringLiteral("已连接，等待管理端响应…"));
-    QString id = m_slaveId.isEmpty() ? QStringLiteral("slave") : m_slaveId;
-    QString nm = m_slaveName.isEmpty() ? id.left(13) : m_slaveName;
-    sendLine(TaskProto::makeHello(id, nm, TaskProto::PROTO_VERSION));
+    m_handshakeTimer.start(6000);
+    sendHello();
+    m_helloRetryTimer.start();
+    setStateText(QStringLiteral("正在与管理端握手…"));
+    if (m_sock->bytesAvailable() > 0) onReadyRead();
+}
+
+void NetClient::sendHello()
+{
+    if (m_welcomed || m_sock->state() != QAbstractSocket::ConnectedState) return;
+    const QString id = m_slaveId.isEmpty() ? QStringLiteral("slave") : m_slaveId;
+    const QString name = m_slaveName.isEmpty() ? id.left(13) : m_slaveName;
+    sendLine(TaskProto::makeHello(id, name, TaskProto::PROTO_VERSION));
+    m_sock->flush();
 }
 
 void NetClient::onReadyRead()
@@ -147,16 +163,17 @@ void NetClient::onReadyRead()
             continue;
         }
         if (type == TaskProto::Type::Welcome) {
+            if (m_welcomed) continue;
             m_handshakeTimer.stop();
-            const bool was = m_welcomed;
+            m_helloRetryTimer.stop();
             m_welcomed = true;
             m_backoffIdx = 0;
             setStateText(QStringLiteral("已连接管理端 %1:%2").arg(m_host).arg(m_port));
-            if (!was) emit readyChanged(true);
+            emit readyChanged(true);
             emit messageReceived(msg); // 上层据此发起 get_classes + sync_request
             continue;
         }
-        emit messageReceived(msg);
+        if (m_welcomed) emit messageReceived(msg);
     }
     // 攻击者或异常对端若一直不发换行符, canReadLine() 永远为 false。
     // 必须对未完成帧也限长, 否则 QTcpSocket 缓冲会无上限增长。
@@ -167,6 +184,7 @@ void NetClient::onReadyRead()
 void NetClient::onDisconnected()
 {
     m_handshakeTimer.stop();
+    m_helloRetryTimer.stop();
     const bool was = m_welcomed;
     m_welcomed = false;
     if (was) emit readyChanged(false);
@@ -182,6 +200,7 @@ void NetClient::onErrorOccurred(QAbstractSocket::SocketError err)
 {
     if (m_userStopped || m_restarting || m_sock->state() != QAbstractSocket::UnconnectedState) return;
     m_handshakeTimer.stop();
+    m_helloRetryTimer.stop();
     if (!m_reconnectTimer.isActive()) scheduleReconnect();
     if (err == QAbstractSocket::ConnectionRefusedError)
         setStateText(QStringLiteral("连接被拒绝，请确认管理端正在监听此端口"));

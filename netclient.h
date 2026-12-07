@@ -50,6 +50,7 @@ private slots:
 
 private:
     void startConnection(bool resetBackoff);
+    void sendHello();
     void sendLine(const QJsonObject &msg);
     void scheduleReconnect();
     void setStateText(const QString &t);
@@ -61,6 +62,7 @@ private:
     QString m_slaveName;
     QTimer m_reconnectTimer;
     QTimer m_handshakeTimer;
+    QTimer m_helloRetryTimer;
     int m_backoffIdx = 0;
     bool m_userStopped = false;
     bool m_welcomed = false;
