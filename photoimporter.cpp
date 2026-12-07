@@ -173,11 +173,15 @@ PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,
         bool ambiguousCohort = false;
         bool ambiguousClass = false;
         static const QRegularExpression packageFolder(QStringLiteral("^([0-9]{2,4})届-(.+)$"));
-        const auto standard = packageFolder.match(QFileInfo(file.absolutePath()).fileName());
-        const bool exact = standard.hasMatch() && classes.contains(standard.captured(2));
-        const QString cohort = exact ? normalizedCohort(standard.captured(1))
+        static const QRegularExpression cohortDirectory(QStringLiteral("^([0-9]{2,4})(?:届)?$"));
+        const QFileInfo classDirectory(file.absolutePath());
+        const auto standard = packageFolder.match(classDirectory.fileName());
+        const auto nestedCohort = cohortDirectory.match(classDirectory.dir().dirName());
+        const bool nested = nestedCohort.hasMatch() && classes.contains(classDirectory.fileName());
+        const bool exact = nested || (standard.hasMatch() && classes.contains(standard.captured(2)));
+        const QString cohort = exact ? normalizedCohort(nested ? nestedCohort.captured(1) : standard.captured(1))
                                      : matchedCohort(directoryMatchText, cohorts, &ambiguousCohort);
-        const QString className = exact ? standard.captured(2)
+        const QString className = exact ? (nested ? classDirectory.fileName() : standard.captured(2))
                                         : matchedClass(directoryMatchText, classes, &ambiguousClass);
         if (!cohort.isEmpty()) plan.inferredCohorts.insert(file.absoluteFilePath(), cohort);
         if (!className.isEmpty()) plan.inferredClasses.insert(file.absoluteFilePath(), className);
@@ -266,6 +270,9 @@ PhotoPackageResult exportPhotoPackage(const QVector<Student> &students, const QS
     QMap<QString, int> assignments;
     QSet<QString> claimed;
     static const QRegularExpression cohortFormat(QStringLiteral("^[0-9]{2,4}$"));
+    static const QRegularExpression reservedFolder(
+        QStringLiteral("^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\.|$)"),
+        QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression invalidPart(QStringLiteral("[<>:\"/\\\\|?*\\x{0}-\\x{1F}]"));
     for (const Student &student : students) {
         const QFileInfo source(student.photoPath);
@@ -274,11 +281,12 @@ PhotoPackageResult exportPhotoPackage(const QVector<Student> &students, const QS
         const QString className = student.className.trimmed();
         const QString name = student.name.trimmed();
         const QString boarding = student.boarding.trimmed();
-        const QString stem = QStringLiteral("%1届-%2/%3-%4").arg(cohort, className, name, boarding);
+        const QString stem = QStringLiteral("%1/%2/%3-%4").arg(cohort, className, name, boarding);
         const QString key = stem.toCaseFolded();
         if (!source.isFile() || !isSupportedImage(source) || !cohortFormat.match(cohort).hasMatch()
             || className.isEmpty() || name.isEmpty() || invalidPart.match(className).hasMatch()
             || invalidPart.match(name).hasMatch() || className.endsWith(QLatin1Char('.'))
+            || reservedFolder.match(className).hasMatch()
             || (boarding != QStringLiteral("走读") && boarding != QStringLiteral("住宿"))
             || claimed.contains(key)) {
             ++result.skipped;

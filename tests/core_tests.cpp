@@ -451,7 +451,7 @@ bool testPhotoImportSamples()
     Student second = synthetic;
     second.id = 102;
     second.cohort = QStringLiteral("25");
-    second.className = QStringLiteral("25汽修");
+    second.className = QStringLiteral("27汽修");
     second.boarding = QStringLiteral("住宿");
     Student invalid = synthetic;
     invalid.id = 104;
@@ -461,10 +461,16 @@ bool testPhotoImportSamples()
     const auto reimported = buildPhotoImportPlan(packageStudents, package.directory);
     if (!require(package.error.isEmpty() && package.exported == 2 && package.skipped == 1
                      && reimported.photoPaths.size() == 2
-                     && reimported.photoPaths.value(synthetic.id).endsWith(QStringLiteral("26届-高考会计/测试人员-走读.jpg"))
-                     && reimported.photoPaths.value(second.id).endsWith(QStringLiteral("25届-25汽修/测试人员-住宿.jpg"))
+                     && reimported.photoPaths.value(synthetic.id).endsWith(QStringLiteral("26/高考会计/测试人员-走读.jpg"))
+                     && reimported.photoPaths.value(second.id).endsWith(QStringLiteral("25/27汽修/测试人员-住宿.jpg"))
                      && reimported.boardingByStudentId.value(second.id) == second.boarding,
                  "the standard photo package must round-trip with cohort, class, name and boarding")) return false;
+    const QDir legacy(packageParent.filePath(QStringLiteral("旧版图片包")));
+    const QString legacyFolder = QStringLiteral("25届-27汽修");
+    if (!require(legacy.mkpath(legacyFolder)
+                     && QFile::copy(second.photoPath, legacy.filePath(legacyFolder + QStringLiteral("/测试人员-住宿.jpg")))
+                     && buildPhotoImportPlan(packageStudents, legacy.absolutePath()).photoPaths.contains(second.id),
+                 "previous exports must remain importable")) return false;
     Student duplicate = synthetic;
     duplicate.id = 105;
     duplicate.photoPath.clear();
