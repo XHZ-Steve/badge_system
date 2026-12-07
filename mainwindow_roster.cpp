@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -29,6 +30,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QUrl>
+#include <QtConcurrentRun>
 
 namespace {
 
@@ -578,4 +580,45 @@ void MainWindow::onImportPhotos()
                      .arg(plan.imageFiles)
                      .arg(plan.unmatchedFiles)
                      .arg(plan.ambiguousFiles + plan.conflictingFiles));
+}
+
+void MainWindow::onExportPhotoPackage()
+{
+    const QString destination = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择图片包保存位置"),
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
+    if (destination.isEmpty()) return;
+
+    const QVector<Student> students = m_db.getAll();
+    auto *progress = new QProgressDialog(QStringLiteral("正在导出学生图片包…"), QString(), 0, 0, this);
+    progress->setWindowTitle(QStringLiteral("导出标准图片包"));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setCancelButton(nullptr);
+    progress->setWindowFlag(Qt::WindowCloseButtonHint, false);
+    progress->setMinimumDuration(0);
+    progress->show();
+    auto *watcher = new QFutureWatcher<PhotoPackageResult>(this);
+    connect(watcher, &QFutureWatcher<PhotoPackageResult>::finished, this, [this, watcher, progress] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        progress->close();
+        progress->deleteLater();
+        if (!result.error.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("导出图片包失败"), result.error);
+            return;
+        }
+        const QString summary = QStringLiteral("已导出 %1 张照片，跳过 %2 张")
+                                    .arg(result.exported).arg(result.skipped);
+        logOperation(QStringLiteral("导出标准图片包"), summary + QStringLiteral("　") + result.directory);
+        showTempStatus(summary);
+        QMessageBox done(QMessageBox::Information, QStringLiteral("图片包已导出"),
+                         summary + QStringLiteral("\n") + QDir::toNativeSeparators(result.directory),
+                         QMessageBox::Close, this);
+        auto *open = done.addButton(QStringLiteral("打开文件夹"), QMessageBox::ActionRole);
+        done.exec();
+        if (done.clickedButton() == open) QDesktopServices::openUrl(QUrl::fromLocalFile(result.directory));
+    });
+    watcher->setFuture(QtConcurrent::run([students, destination] {
+        return exportPhotoPackage(students, destination);
+    }));
 }

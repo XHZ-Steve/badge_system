@@ -910,6 +910,8 @@ void MainWindow::buildUi()
                    requireManagement([this] { onImportRoster(); }));
     makeMenuAction(dataMenu, QStringLiteral("导入并匹配图片…"), {},
                    requireManagement([this] { onImportPhotos(); }));
+    makeMenuAction(dataMenu, QStringLiteral("导出标准图片包…"), {},
+                   requireManagement([this] { onExportPhotoPackage(); }));
     dataMenu->addSeparator();
     makeMenuAction(dataMenu, QStringLiteral("生成导入模板…"),
                    QKeySequence(QStringLiteral("Ctrl+Shift+T")),

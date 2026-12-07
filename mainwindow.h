@@ -64,6 +64,7 @@ private slots:
     void onImportAccessControl();
     void onImportRoster();
     void onImportPhotos();
+    void onExportPhotoPackage();
     void onAdd();
     void onEdit();
     void onDelete();

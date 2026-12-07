@@ -36,6 +36,16 @@ struct PhotoReviewResult
     QString error;
 };
 
+struct PhotoPackageResult
+{
+    QString directory;
+    int exported = 0;
+    int skipped = 0;
+    QString error;
+};
+
+PhotoPackageResult exportPhotoPackage(const QVector<Student> &students, const QString &parentDirectory);
+
 PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,
                                      const QString &rootDirectory);
 PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,

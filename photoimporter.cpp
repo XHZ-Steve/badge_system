@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <algorithm>
 
@@ -170,10 +171,15 @@ PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,
         const QString relativeDirectory = root.relativeFilePath(file.absolutePath());
         const QString directoryMatchText = root.dirName() + QLatin1Char('/') + relativeDirectory;
         bool ambiguousCohort = false;
-        const QString cohort = matchedCohort(directoryMatchText, cohorts, &ambiguousCohort);
-        if (!cohort.isEmpty()) plan.inferredCohorts.insert(file.absoluteFilePath(), cohort);
         bool ambiguousClass = false;
-        const QString className = matchedClass(directoryMatchText, classes, &ambiguousClass);
+        static const QRegularExpression packageFolder(QStringLiteral("^([0-9]{2,4})届-(.+)$"));
+        const auto standard = packageFolder.match(QFileInfo(file.absolutePath()).fileName());
+        const bool exact = standard.hasMatch() && classes.contains(standard.captured(2));
+        const QString cohort = exact ? normalizedCohort(standard.captured(1))
+                                     : matchedCohort(directoryMatchText, cohorts, &ambiguousCohort);
+        const QString className = exact ? standard.captured(2)
+                                        : matchedClass(directoryMatchText, classes, &ambiguousClass);
+        if (!cohort.isEmpty()) plan.inferredCohorts.insert(file.absoluteFilePath(), cohort);
         if (!className.isEmpty()) plan.inferredClasses.insert(file.absoluteFilePath(), className);
         if (className.isEmpty() || ambiguousClass || ambiguousCohort) {
             if (ambiguousClass || ambiguousCohort) ++plan.ambiguousFiles;
@@ -188,8 +194,8 @@ PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,
         QString boarding;
         splitPhotoName(file.completeBaseName(), &personName, &boarding);
         bool ambiguousBoardingFolder = false;
-        const QString folderBoarding = boardingFromDirectory(file.absolutePath(),
-                                                              &ambiguousBoardingFolder);
+        const QString folderBoarding = exact && !boarding.isEmpty() ? QString()
+            : boardingFromDirectory(file.absolutePath(), &ambiguousBoardingFolder);
         if (ambiguousBoardingFolder || (!boarding.isEmpty() && !folderBoarding.isEmpty()
                                          && boarding != folderBoarding)) {
             ++plan.conflictingFiles;
@@ -242,6 +248,80 @@ PhotoImportPlan buildPhotoImportPlan(const QVector<Student> &students,
     }
     plan.matchedClassFolders = classFolders.size();
     return plan;
+}
+
+PhotoPackageResult exportPhotoPackage(const QVector<Student> &students, const QString &parentDirectory)
+{
+    PhotoPackageResult result;
+    const QDir parent(parentDirectory);
+    QTemporaryDir stage(parent.filePath(QStringLiteral(".photo-package-XXXXXX")));
+    if (!stage.isValid()) {
+        result.error = QStringLiteral("无法在所选位置创建图片包。");
+        return result;
+    }
+
+    const QString packageName = QStringLiteral("学生图片包-%1")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
+    const QDir output(stage.filePath(packageName));
+    QMap<QString, int> assignments;
+    QSet<QString> claimed;
+    static const QRegularExpression cohortFormat(QStringLiteral("^[0-9]{2,4}$"));
+    static const QRegularExpression invalidPart(QStringLiteral("[<>:\"/\\\\|?*\\x{0}-\\x{1F}]"));
+    for (const Student &student : students) {
+        const QFileInfo source(student.photoPath);
+        if (student.photoPath.trimmed().isEmpty()) continue;
+        const QString cohort = normalizedCohort(student.cohort);
+        const QString className = student.className.trimmed();
+        const QString name = student.name.trimmed();
+        const QString boarding = student.boarding.trimmed();
+        const QString stem = QStringLiteral("%1届-%2/%3-%4").arg(cohort, className, name, boarding);
+        const QString key = stem.toCaseFolded();
+        if (!source.isFile() || !isSupportedImage(source) || !cohortFormat.match(cohort).hasMatch()
+            || className.isEmpty() || name.isEmpty() || invalidPart.match(className).hasMatch()
+            || invalidPart.match(name).hasMatch() || className.endsWith(QLatin1Char('.'))
+            || (boarding != QStringLiteral("走读") && boarding != QStringLiteral("住宿"))
+            || claimed.contains(key)) {
+            ++result.skipped;
+            continue;
+        }
+        const QString target = output.filePath(stem + QLatin1Char('.') + source.suffix().toLower());
+        if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !QFile::copy(source.absoluteFilePath(), target)) {
+            result.error = QStringLiteral("无法复制图片：%1").arg(source.fileName());
+            return result;
+        }
+        claimed.insert(key);
+        assignments.insert(QDir::cleanPath(target), student.id);
+    }
+
+    if (!assignments.isEmpty()) {
+        const PhotoImportPlan plan = buildPhotoImportPlan(students, output.absolutePath());
+        QMap<QString, QList<int>> matches;
+        for (auto it = plan.photoPaths.cbegin(); it != plan.photoPaths.cend(); ++it)
+            matches[it.value()].append(it.key());
+        for (auto it = assignments.cbegin(); it != assignments.cend(); ++it) {
+            if (matches.value(it.key()) == QList<int>{it.value()}) {
+                ++result.exported;
+            } else {
+                ++result.skipped;
+                if (!QFile::remove(it.key())) {
+                    result.error = QStringLiteral("无法清理有匹配歧义的图片。");
+                    return result;
+                }
+                QDir().rmdir(QFileInfo(it.key()).absolutePath());
+            }
+        }
+    }
+    if (!result.exported) {
+        result.error = QStringLiteral("没有可按标准格式导出的照片。");
+        return result;
+    }
+    const QString destination = parent.absoluteFilePath(packageName);
+    if (!QDir().rename(output.absolutePath(), destination)) {
+        result.error = QStringLiteral("无法保存图片包，请检查目录权限或重试。");
+        return result;
+    }
+    result.directory = destination;
+    return result;
 }
 
 PhotoReviewResult createPhotoReviewDirectory(const QVector<Student> &students,

@@ -444,6 +444,34 @@ bool testPhotoImportSamples()
     if (!require(wrongCohortPlan.photoPaths.isEmpty()
                      && wrongCohortPlan.unmatchedPhotoPaths.size() == 1,
                  "an unknown folder cohort must not fall back to another cohort")) return false;
+    QTemporaryDir packageParent;
+    Student synthetic = accounting;
+    synthetic.name = QStringLiteral("测试人员");
+    synthetic.photoPath = plan.photoPaths.value(accounting.id);
+    Student second = synthetic;
+    second.id = 102;
+    second.cohort = QStringLiteral("25");
+    second.className = QStringLiteral("25汽修");
+    second.boarding = QStringLiteral("住宿");
+    Student invalid = synthetic;
+    invalid.id = 104;
+    invalid.name = QStringLiteral("不可/导出");
+    const QVector<Student> packageStudents{synthetic, second, invalid};
+    const auto package = exportPhotoPackage(packageStudents, packageParent.path());
+    const auto reimported = buildPhotoImportPlan(packageStudents, package.directory);
+    if (!require(package.error.isEmpty() && package.exported == 2 && package.skipped == 1
+                     && reimported.photoPaths.size() == 2
+                     && reimported.photoPaths.value(synthetic.id).endsWith(QStringLiteral("26届-高考会计/测试人员-走读.jpg"))
+                     && reimported.photoPaths.value(second.id).endsWith(QStringLiteral("25届-25汽修/测试人员-住宿.jpg"))
+                     && reimported.boardingByStudentId.value(second.id) == second.boarding,
+                 "the standard photo package must round-trip with cohort, class, name and boarding")) return false;
+    Student duplicate = synthetic;
+    duplicate.id = 105;
+    duplicate.photoPath.clear();
+    const auto duplicatePackage = exportPhotoPackage({synthetic, duplicate}, packageParent.path());
+    if (!require(duplicatePackage.exported == 0 && duplicatePackage.skipped == 1
+                     && duplicatePackage.directory.isEmpty() && !duplicatePackage.error.isEmpty(),
+                 "ambiguous photos must not be published to an importable folder")) return false;
     QTemporaryDir reviewCache;
     const PhotoReviewResult review = createPhotoReviewDirectory(students, plan,
                                                                 reviewCache.path());
