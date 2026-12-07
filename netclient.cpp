@@ -2,6 +2,7 @@
 
 #include <QAbstractSocket>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 
 namespace {
 // 指数退避序列(秒): 2,4,8,15,30 封顶循环
@@ -34,6 +35,17 @@ NetClient::NetClient(QObject *parent) : QObject(parent)
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &NetClient::tryReconnect);
     m_sock = new QTcpSocket(this);
+    m_sock->setProxy(QNetworkProxy::NoProxy);
+    m_handshakeTimer.setSingleShot(true);
+    connect(&m_handshakeTimer, &QTimer::timeout, this, [this] {
+        const bool connected = m_sock->state() == QAbstractSocket::ConnectedState;
+        m_restarting = true;
+        m_sock->abort();
+        m_restarting = false;
+        if (!m_userStopped) scheduleReconnect();
+        setStateText(connected ? QStringLiteral("该端口没有管理端响应，请核对端口")
+                               : QStringLiteral("连接超时，请检查同网连接及管理端防火墙"));
+    });
     connect(m_sock, &QTcpSocket::connected, this, &NetClient::onConnected);
     connect(m_sock, &QTcpSocket::readyRead, this, &NetClient::onReadyRead);
     connect(m_sock, &QTcpSocket::disconnected, this, &NetClient::onDisconnected);
@@ -45,6 +57,7 @@ NetClient::~NetClient()
 {
     m_userStopped = true;
     m_reconnectTimer.stop();
+    m_handshakeTimer.stop();
     if (m_sock) m_sock->abort();
 }
 
@@ -68,7 +81,8 @@ bool NetClient::isReady() const
 bool NetClient::isConnecting() const
 {
     return m_sock && (m_sock->state() == QAbstractSocket::ConnectingState
-                      || m_sock->state() == QAbstractSocket::HostLookupState);
+                      || m_sock->state() == QAbstractSocket::HostLookupState
+                      || (m_sock->state() == QAbstractSocket::ConnectedState && !m_welcomed));
 }
 
 void NetClient::connectToServer()
@@ -86,10 +100,14 @@ void NetClient::startConnection(bool resetBackoff)
     if (resetBackoff)
         m_backoffIdx = 0;      // 只有用户主动连接时重置; 自动重连必须保留退避进度
     m_reconnectTimer.stop();
+    m_handshakeTimer.stop();
+    m_restarting = true;
     m_sock->abort();
+    m_restarting = false;
     // 若目标 IP 是本机地址, 自动改用 127.0.0.1 连接(绕过 Windows 防火墙对本机 LAN IP 回环的拦截)
     const QString realHost = normalizeLocalHost(m_host);
     setStateText(QStringLiteral("连接中 %1:%2 ...").arg(m_host).arg(m_port));
+    m_handshakeTimer.start(6000);
     m_sock->connectToHost(realHost, m_port);
 }
 
@@ -97,6 +115,7 @@ void NetClient::disconnectFromServer()
 {
     m_userStopped = true;
     m_reconnectTimer.stop();
+    m_handshakeTimer.stop();
     if (m_sock->state() != QAbstractSocket::UnconnectedState)
         m_sock->abort();
     m_welcomed = false;
@@ -128,6 +147,7 @@ void NetClient::onReadyRead()
             continue;
         }
         if (type == TaskProto::Type::Welcome) {
+            m_handshakeTimer.stop();
             const bool was = m_welcomed;
             m_welcomed = true;
             m_backoffIdx = 0;
@@ -146,24 +166,29 @@ void NetClient::onReadyRead()
 
 void NetClient::onDisconnected()
 {
+    m_handshakeTimer.stop();
     const bool was = m_welcomed;
     m_welcomed = false;
     if (was) emit readyChanged(false);
-    if (!m_userStopped) {
-        setStateText(QStringLiteral("连接断开, 将自动重连..."));
-        scheduleReconnect();
+    if (!m_userStopped && !m_restarting) {
+        if (!m_reconnectTimer.isActive()) {
+            scheduleReconnect();
+            setStateText(QStringLiteral("连接断开，正在等待重连"));
+        }
     }
 }
 
 void NetClient::onErrorOccurred(QAbstractSocket::SocketError err)
 {
-    Q_UNUSED(err);
-    // 断开信号会接踵而至, 这里只更新状态文本 (未连接时的连接失败)
-    if (m_sock->state() == QAbstractSocket::UnconnectedState && !m_userStopped
-        && m_reconnectTimer.isActive() == false) {
-        setStateText(QStringLiteral("连接失败, 将自动重连..."));
-        scheduleReconnect();
-    }
+    if (m_userStopped || m_restarting || m_sock->state() != QAbstractSocket::UnconnectedState) return;
+    m_handshakeTimer.stop();
+    if (!m_reconnectTimer.isActive()) scheduleReconnect();
+    if (err == QAbstractSocket::ConnectionRefusedError)
+        setStateText(QStringLiteral("连接被拒绝，请确认管理端正在监听此端口"));
+    else if (err == QAbstractSocket::HostNotFoundError)
+        setStateText(QStringLiteral("找不到管理端，请检查地址"));
+    else
+        setStateText(QStringLiteral("连接失败：%1").arg(m_sock->errorString()));
 }
 
 void NetClient::tryReconnect()

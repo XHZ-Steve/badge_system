@@ -2,6 +2,7 @@
 #include "taskproto.h"
 
 #include <QDateTime>
+#include <QNetworkProxy>
 
 NetServer::NetServer(QObject *parent) : QObject(parent)
 {
@@ -18,6 +19,7 @@ bool NetServer::start(quint16 port)
 {
     stop();
     m_server = new QTcpServer(this);
+    m_server->setProxy(QNetworkProxy::NoProxy);
     connect(m_server, &QTcpServer::newConnection, this, &NetServer::onNewConnection);
     if (!m_server->listen(QHostAddress::AnyIPv4, port)) {
         m_server->deleteLater();

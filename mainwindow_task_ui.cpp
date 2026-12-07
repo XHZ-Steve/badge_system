@@ -36,9 +36,14 @@ void MainWindow::buildPrintTaskPage()
         m_serverStateLabel = new QLabel(QStringLiteral("● 未监听"));
         connL->addWidget(m_serverStateLabel);
         connL->addSpacing(16);
-        connL->addWidget(new QLabel(QStringLiteral("本机 IP（登记端填写此地址）:")));
+        connL->addWidget(new QLabel(QStringLiteral("登记端连接地址")));
         m_localIpLabel = new QLabel(QStringLiteral("-"));
         m_localIpLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto *addressTimer = new QTimer(connGrp);
+        connect(addressTimer, &QTimer::timeout, this, [this] {
+            if (m_role == 0 && m_localIpLabel->isVisible()) m_localIpLabel->setText(localIpSummary());
+        });
+        addressTimer->start(3000);
         connL->addWidget(m_localIpLabel, 1);
         connL->addWidget(new QLabel(QStringLiteral("已连接登记端:")));
         m_slaveList = new QListWidget;

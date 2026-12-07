@@ -2211,7 +2211,7 @@ bool MainWindow::ensureNetworkObjects()
 
 QString MainWindow::localIpSummary() const
 {
-    const QStringList ips = localIpv4Addresses();
+    const QStringList ips = localRegistrationEndpoints(m_masterPort);
     return ips.isEmpty() ? QStringLiteral("(未检测到局域网 IP)") : ips.join(QStringLiteral("  "));
 }
 
@@ -4260,12 +4260,19 @@ void MainWindow::onConnectToggled()
         m_netClient->disconnectFromServer();
         logOperation(QStringLiteral("手动断开管理端"));
     } else {
-        m_slaveHost = m_masterIpEdit->text().trimmed();
-        saveSettings();
-        if (m_slaveHost.isEmpty()) {
-            showTempStatus(QStringLiteral("请先填写管理端 IP"));
+        QString host;
+        int port = m_slavePort;
+        if (!parseRegistrationEndpoint(m_masterIpEdit->text(), host, port)) {
+            showTempStatus(QStringLiteral("请输入管理端显示的 IP:端口"));
             return;
         }
+        m_slaveHost = host;
+        const bool portChanged = m_slavePort != port;
+        m_slavePort = port;
+        m_masterIpEdit->setText(host);
+        if (m_connectionPortLabel) m_connectionPortLabel->setText(QStringLiteral("端口: %1").arg(port));
+        if (portChanged && m_networkPortSpin && m_role == 1) m_networkPortSpin->setValue(port);
+        saveSettings();
         m_netClient->setServer(m_slaveHost, m_slavePort);
         m_netClient->setIdentity(m_slaveId, m_slaveName);
         m_netClient->connectToServer();

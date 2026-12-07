@@ -60,9 +60,11 @@ private:
     QString m_slaveId;
     QString m_slaveName;
     QTimer m_reconnectTimer;
+    QTimer m_handshakeTimer;
     int m_backoffIdx = 0;
     bool m_userStopped = false;
     bool m_welcomed = false;
+    bool m_restarting = false;
     QString m_lastState;
 };
 

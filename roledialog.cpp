@@ -6,14 +6,15 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QVBoxLayout>
 
-RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int slavePort,
+RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int &slavePort,
                bool masterAvailable, bool slaveAvailable,
                QWidget *parent)
-        : QDialog(parent), m_role(role), m_slaveHost(slaveHost)
+        : QDialog(parent), m_role(role), m_slaveHost(slaveHost), m_slavePort(slavePort)
     {
         setWindowTitle(QStringLiteral("选择本机角色"));
         setMinimumWidth(420);
@@ -45,7 +46,7 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int slaveP
         auto *ml = new QFormLayout(masterGrp);
         m_localIpLabel = new QLabel;
         m_localIpLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        ml->addRow(QStringLiteral("本机 IP (自动获取):"), m_localIpLabel);
+        ml->addRow(QStringLiteral("登记端连接地址"), m_localIpLabel);
         ml->addRow(QStringLiteral("端口:"), new QLabel(QStringLiteral("%1（设置中可修改）").arg(masterPort)));
         vl->addWidget(masterGrp);
 
@@ -53,8 +54,8 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int slaveP
         auto *slaveGrp = new QGroupBox(QStringLiteral("登记端设置"));
         auto *sl = new QFormLayout(slaveGrp);
         m_hostEdit = new QLineEdit(m_slaveHost);
-        m_hostEdit->setPlaceholderText(QStringLiteral("管理端的局域网 IP，如 192.168.1.100"));
-        sl->addRow(QStringLiteral("管理端 IP:"), m_hostEdit);
+        m_hostEdit->setPlaceholderText(QStringLiteral("192.168.1.100:17777"));
+        sl->addRow(QStringLiteral("管理端地址"), m_hostEdit);
         sl->addRow(QStringLiteral("端口:"), new QLabel(QStringLiteral("%1（设置中可修改）").arg(slavePort)));
         vl->addWidget(slaveGrp);
 
@@ -80,11 +81,11 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int slaveP
         vl->addLayout(btnRow);
 
         // 按角色互斥启停设置组; 主机时自动刷新本机 IP
-        auto syncGroups = [this, masterGrp, slaveGrp]{
+        auto syncGroups = [this, masterGrp, slaveGrp, masterPort]{
             masterGrp->setEnabled(m_rbMaster->isChecked());
             slaveGrp->setEnabled(m_rbSlave->isChecked());
             if (m_rbMaster->isChecked()) {
-                const QStringList ips = localIpv4Addresses();
+                const QStringList ips = localRegistrationEndpoints(masterPort);
                 m_localIpLabel->setText(ips.isEmpty() ? QStringLiteral("(未检测到局域网 IP, 请检查网线/WiFi)")
                                                       : ips.join(QStringLiteral("  ")));
             }
@@ -97,12 +98,24 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int slaveP
         else m_rbSlave->setChecked(true);
         syncGroups();
 
-        connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
+        connect(okBtn, &QPushButton::clicked, this, [this] {
+            QString host;
+            int port = m_slavePort;
+            if (m_rbSlave->isChecked() && !m_hostEdit->text().trimmed().isEmpty()
+                && !parseRegistrationEndpoint(m_hostEdit->text(), host, port)) {
+                QMessageBox::warning(this, QStringLiteral("地址无效"), QStringLiteral("请输入管理端 IP 或 IP:端口。"));
+                return;
+            }
+            accept();
+        });
         connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     }
 
 void RoleDialog::apply()
     {
         m_role = m_rbMaster->isChecked() ? 0 : 1;
-        m_slaveHost = m_hostEdit->text().trimmed();
+        if (m_role == 1) {
+            if (m_hostEdit->text().trimmed().isEmpty()) m_slaveHost.clear();
+            else parseRegistrationEndpoint(m_hostEdit->text(), m_slaveHost, m_slavePort);
+        }
     }

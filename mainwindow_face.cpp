@@ -245,7 +245,7 @@ void MainWindow::makeBadgeByPhoto()
 Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPhoto)
 {
     const QString title = printedPhoto ? QStringLiteral("照片识别") : QStringLiteral("人脸识别");
-    const QString instruction = printedPhoto ? QStringLiteral("把照片正面朝向摄像头，避开反光，再点击拍照识别")
+    const QString instruction = printedPhoto ? QStringLiteral("将照片对准摄像头，缓慢移动以避开反光")
                                             : QStringLiteral("请面向摄像头");
     if (!QFileInfo(database).isFile()) {
         QMessageBox::information(this, title, QStringLiteral("当前数据目录没有管理端人员库，请先关联人员照片。"));
@@ -479,15 +479,16 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
                 else stillImage = {};
                 continue;
             }
-            if (!submitted.isValid() || (!fromStill && submitted.elapsed() > 1800)) continue;
-            expiry.start(fromStill ? (printedPhoto ? 30000 : 10000) : 1500);
+            if (!submitted.isValid() || (!fromStill && submitted.elapsed() > (printedPhoto ? 2500 : 1800))) continue;
+            expiry.start(fromStill ? 10000 : (printedPhoto ? 2600 : 1500));
             const auto boxes = reply.value(QStringLiteral("boxes")).toArray();
             const bool sameTrack = !fromStill
                 && continuesFaceTrack(singleFaceBox(preview->boxes), singleFaceBox(boxes));
             preview->setBoxes(boxes, sameTrack);
             const auto match = reply.value(QStringLiteral("student")).toObject();
             const int id = match.value(QStringLiteral("id")).toInt();
-            if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()) {
+            if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()
+                && (!printedPhoto || preview->matched)) {
                 preview->matched = true;
                 use->setEnabled(true);
                 continue;
@@ -507,15 +508,15 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
             }
             preview->update();
             use->setEnabled(preview->matched);
-            if (preview->matched || (id > 0 && lastIdentity.isEmpty())) {
+            if (preview->matched || (!printedPhoto && id > 0 && lastIdentity.isEmpty())) {
                 lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
                 showStatus(lastIdentity);
             }
             else if (fromStill) {
                 capturedStill = {};
                 showStatus(reply.value(QStringLiteral("error")).toString(QStringLiteral("照片中未检测到人脸")));
-            } else if (lastIdentity.isEmpty())
-                debounceStatus(preview->boxes.isEmpty() ? QStringLiteral("请面向摄像头")
+            } else if (printedPhoto || lastIdentity.isEmpty())
+                debounceStatus(preview->boxes.isEmpty() ? instruction
                     : preview->boxes.size() > 1 ? QStringLiteral("请让一人进入画面")
                     : reply.value(QStringLiteral("error")).toString(QStringLiteral("正在匹配，请保持正脸")));
         }
@@ -526,7 +527,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         preview->frame = image;
         preview->update();
         if (printedPhoto) updateStillButton();
-        if (printedPhoto || !ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < 100)) return;
+        if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (printedPhoto ? 220 : 100))) return;
         sendImage(image);
     });
     process.start(runtime.python, runtime.arguments(database,

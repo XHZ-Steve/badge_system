@@ -73,9 +73,9 @@ void MainWindow::buildRegistrationPage()
         auto *connL = new QHBoxLayout(m_regConnectionGroup);
         connL->setContentsMargins(14, 12, 14, 12);
         connL->setSpacing(10);
-        connL->addWidget(new QLabel(QStringLiteral("管理端 IP:")));
+        connL->addWidget(new QLabel(QStringLiteral("管理端地址")));
         m_masterIpEdit = new QLineEdit(m_slaveHost);
-        m_masterIpEdit->setPlaceholderText(QStringLiteral("请输入管理端 IP，如 192.168.1.100"));
+        m_masterIpEdit->setPlaceholderText(QStringLiteral("192.168.1.100:17777"));
         m_masterIpEdit->setMinimumWidth(250);
         m_masterIpEdit->setMinimumHeight(40);
         connL->addWidget(m_masterIpEdit);
