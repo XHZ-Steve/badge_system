@@ -19,7 +19,8 @@ int main(int argc, char **argv)
     QTemporaryDir directory;
     ProofUploadServer server;
     if (!directory.isValid() || !server.start(QStringLiteral("test-client"),
-                                               QStringLiteral("测试登记端"), directory.path())) {
+                                               QStringLiteral("测试登记端"), directory.path(),
+                                               QStringLiteral("https://192.168.1.9:17894/"))) {
         std::cerr << "FAILED: server start\n";
         return 1;
     }
@@ -28,6 +29,7 @@ int main(int argc, char **argv)
     QTcpSocket upload;
     QByteArray response;
     bool receivedSignal = false;
+    bool advertisedRegistrationUrl = false;
     QString receivedPath;
     QObject::connect(&server, &ProofUploadServer::proofReceived, &app,
                      [&](const QString &path, const QString &) {
@@ -41,6 +43,9 @@ int main(int argc, char **argv)
             datagram.resize(int(discovery.pendingDatagramSize()));
             discovery.readDatagram(datagram.data(), datagram.size(), &sender);
             const QJsonObject found = QJsonDocument::fromJson(datagram).object();
+            advertisedRegistrationUrl = advertisedRegistrationUrl
+                || found.value(QStringLiteral("registration_url")).toString()
+                    == QStringLiteral("https://192.168.1.9:17894/");
             const int port = found.value(QStringLiteral("port")).toInt();
             const QString token = found.value(QStringLiteral("token")).toString();
             if (port <= 0 || token.isEmpty()) continue;
@@ -71,12 +76,12 @@ int main(int argc, char **argv)
     QTimer::singleShot(5000, &app, &QCoreApplication::quit);
     app.exec();
 
-    const bool ok = response.startsWith("HTTP/1.1 200") && receivedSignal
+    const bool ok = advertisedRegistrationUrl && response.startsWith("HTTP/1.1 200") && receivedSignal
                     && QFileInfo::exists(receivedPath);
     if (!ok) {
-        std::cerr << "FAILED: discovery/upload round trip\n" << response.constData() << '\n';
+        std::cerr << "FAILED: registration discovery/upload round trip\n" << response.constData() << '\n';
         return 1;
     }
-    std::cout << "Proof upload discovery and HTTP round trip passed\n";
+    std::cout << "Registration discovery and proof upload round trip passed\n";
     return 0;
 }

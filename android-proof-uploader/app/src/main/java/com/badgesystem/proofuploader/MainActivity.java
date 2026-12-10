@@ -1,35 +1,34 @@
 package com.badgesystem.proofuploader;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ContentValues;
-import android.content.Intent;
-import android.graphics.Bitmap;
-import android.graphics.ImageDecoder;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.MediaStore;
-import android.util.Base64;
+import android.view.View;
+import android.webkit.PermissionRequest;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
-import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,46 +36,105 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/** Android shell for the same camera recognition and registration page used by web clients. */
 public final class MainActivity extends Activity {
-    private static final int REQUEST_PICK = 1001;
-    private static final int REQUEST_CAMERA = 1002;
+    private static final int REQUEST_CAMERA_PERMISSION = 2001;
 
     private static final class Listener {
-        final String id, name, host, token;
-        final int port;
-        Listener(String id, String name, String host, int port, String token) {
-            this.id = id; this.name = name; this.host = host; this.port = port; this.token = token;
+        final String id, name, url;
+        Listener(String id, String name, String url) {
+            this.id = id; this.name = name; this.url = url;
         }
     }
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView statusText;
-    private TextView clientText;
-    private ImageView previewImage;
-    private Button uploadButton;
-    private Listener selectedListener;
-    private Uri selectedImage;
-    private Uri cameraUri;
+    private Button discoverButton;
+    private WebView webView;
+    private PermissionRequest pendingCameraRequest;
+    private String registrationUrl;
+    private boolean pageLoadFailed;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setContentView(R.layout.activity_main);
-        statusText = findViewById(R.id.statusText);
-        clientText = findViewById(R.id.clientText);
-        previewImage = findViewById(R.id.previewImage);
-        uploadButton = findViewById(R.id.uploadButton);
-        findViewById(R.id.discoverButton).setOnClickListener(v -> discover());
-        findViewById(R.id.galleryButton).setOnClickListener(v -> chooseImage());
-        findViewById(R.id.cameraButton).setOnClickListener(v -> takePhoto());
-        uploadButton.setOnClickListener(v -> upload());
+        buildUi();
         discover();
     }
 
-    private void discover() {
-        selectedListener = null;
-        updateUploadEnabled();
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xfff5f7fb);
+        statusText = new TextView(this);
         statusText.setText("正在查找登记端…");
-        clientText.setText("请确保手机和登记端位于同一局域网");
+        statusText.setTextSize(16);
+        statusText.setPadding(20, 16, 12, 8);
+        root.addView(statusText, new LinearLayout.LayoutParams(-1, -2));
+        discoverButton = new Button(this);
+        discoverButton.setText("重新查找登记端");
+        discoverButton.setOnClickListener(v -> discover());
+        root.addView(discoverButton, new LinearLayout.LayoutParams(-1, -2));
+        webView = new WebView(this);
+        webView.setVisibility(View.GONE);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        webView.getSettings().setAllowFileAccess(false);
+        webView.getSettings().setAllowContentAccess(false);
+        webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                Uri origin = request.getOrigin();
+                Uri expected = Uri.parse(registrationUrl == null ? "" : registrationUrl);
+                if (!"https".equalsIgnoreCase(origin.getScheme())
+                    || !origin.getHost().equalsIgnoreCase(expected.getHost())
+                    || origin.getPort() != expected.getPort()) {
+                    request.deny();
+                    return;
+                }
+                runOnUiThread(() -> requestCamera(request));
+            }
+        });
+        webView.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri requested = request.getUrl();
+                Uri base = Uri.parse(registrationUrl == null ? "" : registrationUrl);
+                boolean sameOrigin = "https".equalsIgnoreCase(requested.getScheme())
+                    && requested.getHost() != null && requested.getHost().equalsIgnoreCase(base.getHost())
+                    && requested.getPort() == base.getPort();
+                return !sameOrigin;
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (pageLoadFailed) return;
+                statusText.setText("胸卡登记");
+                discoverButton.setVisibility(View.GONE);
+                webView.setVisibility(View.VISIBLE);
+            }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                                     android.net.http.SslError error) {
+                handler.cancel();
+                pageLoadFailed = true;
+                showConnectionError("HTTPS 证书未受信任，请先在手机上信任管理端证书。");
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request,
+                                                  android.webkit.WebResourceError error) {
+                if (request.isForMainFrame()) {
+                    pageLoadFailed = true;
+                    showConnectionError("无法打开登记页面，请检查手机与管理端网络。");
+                }
+            }
+        });
+        root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+    }
+
+    private void discover() {
+        registrationUrl = null;
+        pageLoadFailed = false;
+        webView.setVisibility(View.GONE);
+        discoverButton.setVisibility(View.VISIBLE);
+        discoverButton.setEnabled(false);
+        statusText.setText("正在查找登记端…");
         worker.execute(() -> {
             LinkedHashMap<String, Listener> found = new LinkedHashMap<>();
             try (DatagramSocket socket = new DatagramSocket()) {
@@ -94,23 +152,15 @@ public final class MainActivity extends Activity {
                         JSONObject json = new JSONObject(new String(packet.getData(), 0,
                             packet.getLength(), StandardCharsets.UTF_8));
                         if (!"badge-proof-listener".equals(json.optString("type"))) continue;
-                        Listener listener = new Listener(json.optString("id"),
-                            json.optString("name", "登记端"), packet.getAddress().getHostAddress(),
-                            json.optInt("port"), json.optString("token"));
-                        if (listener.port > 0 && listener.port <= 65535 && !listener.token.isEmpty()) {
-                            String key = listener.id.isEmpty()
-                                ? listener.host + ':' + listener.port : listener.id;
-                            found.put(key, listener);
-                        }
-                    } catch (SocketTimeoutException ignored) {
-                        // 短超时仅用于重新检查总发现窗口。
-                    }
+                        String url = json.optString("registration_url").trim();
+                        if (!url.startsWith("https://")) continue;
+                        String id = json.optString("id");
+                        String key = id.isEmpty() ? url : id;
+                        found.put(key, new Listener(id, json.optString("name", "登记端"), url));
+                    } catch (SocketTimeoutException ignored) { }
                 }
             } catch (Exception error) {
-                runOnUiThread(() -> {
-                    statusText.setText("查找失败");
-                    clientText.setText(messageOf(error));
-                });
+                runOnUiThread(() -> showConnectionError("查找失败：" + messageOf(error)));
                 return;
             }
             List<Listener> listeners = new ArrayList<>(found.values());
@@ -121,191 +171,95 @@ public final class MainActivity extends Activity {
     private Set<InetAddress> broadcastAddresses() throws Exception {
         Set<InetAddress> addresses = new LinkedHashSet<>();
         addresses.add(InetAddress.getByName("255.255.255.255"));
-        Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-        for (NetworkInterface network : Collections.list(interfaces)) {
+        for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
             if (!network.isUp() || network.isLoopback()) continue;
-            for (InterfaceAddress entry : network.getInterfaceAddresses()) {
+            for (InterfaceAddress entry : network.getInterfaceAddresses())
                 if (entry.getAddress() instanceof Inet4Address && entry.getBroadcast() != null)
                     addresses.add(entry.getBroadcast());
-            }
         }
         return addresses;
     }
 
     private void presentListeners(List<Listener> listeners) {
+        discoverButton.setEnabled(true);
         if (listeners.isEmpty()) {
-            statusText.setText("未找到登记端");
-            clientText.setText("请确认登记端已打开，并允许其通过防火墙");
+            showConnectionError("未找到登记端，请确认管理端和登记端已启动并位于同一局域网。");
         } else if (listeners.size() == 1) {
-            connectListener(listeners.get(0));
+            openRegistration(listeners.get(0));
         } else {
-            statusText.setText("发现多个登记端");
-            clientText.setText("请选择要上传到的登记端");
             String[] labels = new String[listeners.size()];
-            for (int i = 0; i < listeners.size(); ++i) {
-                Listener item = listeners.get(i);
-                labels[i] = item.name + "  ·  " + item.host + ':' + item.port;
-            }
+            for (int i = 0; i < listeners.size(); ++i)
+                labels[i] = listeners.get(i).name + "  ·  " + Uri.parse(listeners.get(i).url).getHost();
             new AlertDialog.Builder(this).setTitle("选择登记端").setItems(labels,
-                (dialog, which) -> connectListener(listeners.get(which)))
+                (dialog, which) -> openRegistration(listeners.get(which)))
                 .setNegativeButton("取消", null).show();
         }
     }
 
-    private void connectListener(Listener listener) {
-        statusText.setText("正在连接 " + listener.name + "…");
-        worker.execute(() -> {
-            boolean ok = false;
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) new URL("http://" + listener.host + ':'
-                    + listener.port + "/v1/ping").openConnection();
-                connection.setConnectTimeout(1600);
-                connection.setReadTimeout(1600);
-                connection.setRequestMethod("GET");
-                ok = connection.getResponseCode() == 200;
-            } catch (Exception ignored) {
-            } finally {
-                if (connection != null) connection.disconnect();
-            }
-            boolean connected = ok;
-            runOnUiThread(() -> {
-                if (connected) {
-                    selectedListener = listener;
-                    statusText.setText("已连接");
-                    clientText.setText(listener.name + "  ·  " + listener.host + ':' + listener.port);
-                } else {
-                    selectedListener = null;
-                    statusText.setText("连接失败");
-                    clientText.setText("登记端可能已经关闭，请重新查找");
-                }
-                updateUploadEnabled();
-            });
-        });
-    }
-
-    private void chooseImage() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("image/*");
-        startActivityForResult(intent, REQUEST_PICK);
-    }
-
-    private void takePhoto() {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Images.Media.DISPLAY_NAME, "proof-" + System.currentTimeMillis() + ".jpg");
-        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-        values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BadgeProof");
-        cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-        if (cameraUri == null) {
-            statusText.setText("无法创建照片文件");
+    private void openRegistration(Listener listener) {
+        Uri url = Uri.parse(listener.url);
+        if (!"https".equalsIgnoreCase(url.getScheme()) || url.getPort() != 17894
+            || url.getHost() == null || !isPrivateLanHost(url.getHost())) {
+            showConnectionError("登记端提供的 HTTPS 地址无效，请检查管理端连接设置。");
             return;
         }
-        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-        intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
-        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_CAMERA);
+        registrationUrl = listener.url;
+        pageLoadFailed = false;
+        statusText.setText("正在打开管理端登记页面…");
+        webView.loadUrl(registrationUrl);
     }
 
-    @Override @SuppressWarnings("deprecation")
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK) return;
-        Uri uri = requestCode == REQUEST_PICK && data != null ? data.getData()
-            : requestCode == REQUEST_CAMERA ? cameraUri : null;
-        if (uri == null) return;
-        selectedImage = uri;
+    private boolean isPrivateLanHost(String host) {
         try {
-            previewImage.setImageURI(uri);
-            statusText.setText("照片已就绪");
-        } catch (Exception error) {
-            statusText.setText("无法预览所选照片");
-        }
-        updateUploadEnabled();
+            for (InetAddress address : InetAddress.getAllByName(host))
+                if (address instanceof Inet4Address && address.isSiteLocalAddress()
+                    && !address.isLoopbackAddress()) return true;
+        } catch (Exception ignored) { }
+        return false;
     }
 
-    private void updateUploadEnabled() {
-        uploadButton.setEnabled(selectedListener != null && selectedImage != null);
+    private void requestCamera(PermissionRequest request) {
+        boolean requestsVideo = false;
+        for (String resource : request.getResources())
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) requestsVideo = true;
+        if (!requestsVideo) { request.deny(); return; }
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+        } else {
+            if (pendingCameraRequest != null) pendingCameraRequest.deny();
+            pendingCameraRequest = request;
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA_PERMISSION);
+        }
     }
 
-    private void upload() {
-        Listener listener = selectedListener;
-        Uri uri = selectedImage;
-        if (listener == null || uri == null) return;
-        uploadButton.setEnabled(false);
-        statusText.setText("正在压缩并上传…");
-        worker.execute(() -> {
-            String error = null;
-            HttpURLConnection connection = null;
-            try {
-                byte[] bytes = compressImage(uri);
-                connection = (HttpURLConnection) new URL("http://" + listener.host + ':'
-                    + listener.port + "/v1/proof").openConnection();
-                connection.setConnectTimeout(4000);
-                connection.setReadTimeout(8000);
-                connection.setRequestMethod("POST");
-                connection.setDoOutput(true);
-                connection.setFixedLengthStreamingMode(bytes.length);
-                connection.setRequestProperty("Content-Type", "image/jpeg");
-                connection.setRequestProperty("X-Proof-Token", listener.token);
-                connection.setRequestProperty("X-Proof-Name-B64", Base64.encodeToString(
-                    "手机证明照片.jpg".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
-                connection.getOutputStream().write(bytes);
-                int code = connection.getResponseCode();
-                if (code < 200 || code >= 300) error = "登记端返回错误 " + code;
-            } catch (Exception problem) {
-                error = messageOf(problem);
-            } finally {
-                if (connection != null) connection.disconnect();
-            }
-            String uploadError = error;
-            runOnUiThread(() -> {
-                if (uploadError == null) {
-                    statusText.setText("上传完成");
-                    clientText.setText("证明图片已填入 " + listener.name + " 的当前登记表单");
-                    selectedImage = null;
-                } else {
-                    statusText.setText("上传失败");
-                    clientText.setText(uploadError);
-                }
-                updateUploadEnabled();
-            });
-        });
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != REQUEST_CAMERA_PERMISSION || pendingCameraRequest == null) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
+            pendingCameraRequest.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+        else pendingCameraRequest.deny();
+        pendingCameraRequest = null;
     }
 
-    private byte[] compressImage(Uri uri) throws Exception {
-        ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), uri);
-        Bitmap bitmap = ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
-            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-            int longest = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
-            if (longest > 2400) decoder.setTargetSampleSize(Math.max(1, longest / 1800));
-        });
-        int longest = Math.max(bitmap.getWidth(), bitmap.getHeight());
-        if (longest > 1600) {
-            float scale = 1600f / longest;
-            Bitmap scaled = Bitmap.createScaledBitmap(bitmap, Math.round(bitmap.getWidth() * scale),
-                Math.round(bitmap.getHeight() * scale), true);
-            if (scaled != bitmap) bitmap.recycle();
-            bitmap = scaled;
-        }
-        for (int quality : new int[]{82, 74, 66, 58, 50}) {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output);
-            if (output.size() <= 550 * 1024) {
-                bitmap.recycle();
-                return output.toByteArray();
-            }
-        }
-        bitmap.recycle();
-        throw new IllegalArgumentException("照片压缩后仍超过 550 KB");
+    private void showConnectionError(String message) {
+        statusText.setText(message);
+        discoverButton.setVisibility(View.VISIBLE);
+        discoverButton.setEnabled(true);
     }
 
     private static String messageOf(Exception error) {
         return error.getLocalizedMessage() == null ? "请检查 Wi-Fi 连接" : error.getLocalizedMessage();
     }
 
+    @Override public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+
     @Override protected void onDestroy() {
+        if (pendingCameraRequest != null) pendingCameraRequest.deny();
         worker.shutdownNow();
+        if (webView != null) webView.destroy();
         super.onDestroy();
     }
 }

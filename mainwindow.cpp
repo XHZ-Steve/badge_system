@@ -60,6 +60,8 @@
 #include <QStatusBar>
 #include <QImage>
 #include <QImageReader>
+#include <QHostAddress>
+#include <QHostInfo>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -2170,7 +2172,24 @@ void MainWindow::applyRole(int role)
                     ? QStringLiteral("color:#4caf50;") : QStringLiteral("color:#d88a35;"));
             });
         }
-        if (!m_proofUploadServer->start(m_slaveId, m_slaveName, m_databaseDir)
+        QString registrationHost;
+        QHostAddress configuredMaster;
+        if (configuredMaster.setAddress(m_slaveHost)) {
+            if (configuredMaster.protocol() == QAbstractSocket::IPv4Protocol
+                && !configuredMaster.isLoopback())
+                registrationHost = configuredMaster.toString();
+        } else {
+            for (const auto &address : QHostInfo::fromName(m_slaveHost).addresses()) {
+                if (address.protocol() == QAbstractSocket::IPv4Protocol
+                    && address.isSiteLocal() && !address.isLoopback()) {
+                    registrationHost = address.toString();
+                    break;
+                }
+            }
+        }
+        const QString mobileRegistrationUrl = registrationHost.isEmpty()
+            ? QString() : QStringLiteral("https://%1:17894/").arg(registrationHost);
+        if (!m_proofUploadServer->start(m_slaveId, m_slaveName, m_databaseDir, mobileRegistrationUrl)
             && m_proofUploadStateLabel) {
             m_proofUploadStateLabel->setText(
                 QStringLiteral("手机证明上传：%1").arg(m_proofUploadServer->lastError()));

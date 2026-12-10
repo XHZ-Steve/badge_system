@@ -18,7 +18,8 @@ public:
     explicit ProofUploadServer(QObject *parent = nullptr);
     ~ProofUploadServer() override;
 
-    bool start(const QString &clientId, const QString &clientName, const QString &databaseDir);
+    bool start(const QString &clientId, const QString &clientName, const QString &databaseDir,
+               const QString &registrationUrl = QString());
     void stop();
     bool isListening() const;
     quint16 uploadPort() const;
@@ -46,6 +47,7 @@ private:
     QString m_clientId;
     QString m_clientName;
     QString m_databaseDir;
+    QString m_registrationUrl;
     QString m_token;
     QString m_lastError;
 };
