@@ -4,6 +4,9 @@
 
 #include <QComboBox>
 #include <QDialog>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -73,6 +76,39 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
     eBoarding->addItem(QStringLiteral("走读")); eBoarding->addItem(QStringLiteral("住宿"));
     if (s.boarding == QStringLiteral("住宿")) eBoarding->setCurrentIndex(1);
     auto *ePhoto = new QLineEdit(s.photoPath);
+    ePhoto->setPlaceholderText(QStringLiteral("可输入路径或点击右侧选择照片"));
+    auto *btnPickPhoto = new QPushButton(QStringLiteral("选择照片…"));
+    btnPickPhoto->setAutoDefault(false);
+    auto *photoRow = new QWidget;
+    auto *photoLayout = new QHBoxLayout(photoRow);
+    photoLayout->setContentsMargins(0, 0, 0, 0);
+    photoLayout->setSpacing(6);
+    photoLayout->addWidget(ePhoto, 1);
+    photoLayout->addWidget(btnPickPhoto);
+
+    QObject::connect(btnPickPhoto, &QPushButton::clicked, dlg, [dlg, ePhoto, &db] {
+        QString startDir;
+        const QString current = ePhoto->text().trimmed();
+        if (!current.isEmpty()) {
+            const QFileInfo fi(current);
+            if (fi.isDir()) startDir = fi.absoluteFilePath();
+            else if (fi.dir().exists()) startDir = fi.absolutePath();
+        }
+        if (startDir.isEmpty()) {
+            const QString dbFile = db.database().databaseName();
+            if (!dbFile.isEmpty() && dbFile != QStringLiteral(":memory:")) {
+                const QFileInfo dbInfo(dbFile);
+                if (dbInfo.dir().exists()) startDir = dbInfo.absolutePath();
+            }
+        }
+        const QString chosen = QFileDialog::getOpenFileName(
+            dlg,
+            QStringLiteral("选择学生照片"),
+            startDir,
+            QStringLiteral("图片文件 (*.jpg *.jpeg *.png *.bmp *.webp);;所有文件 (*.*)"));
+        if (!chosen.isEmpty())
+            ePhoto->setText(chosen);
+    });
 
     fl->addRow(QStringLiteral("届数:"), eCohort);
     fl->addRow(QStringLiteral("专业部:"), eDept);
@@ -81,7 +117,7 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
     fl->addRow(QStringLiteral("姓名:"), eName);
     fl->addRow(QStringLiteral("性别:"), eGender);
     fl->addRow(QStringLiteral("走读/住宿:"), eBoarding);
-    fl->addRow(QStringLiteral("照片路径:"), ePhoto);
+    fl->addRow(QStringLiteral("照片路径:"), photoRow);
 
     // 额外字段(导入表格中的自定义表头列)编辑区: 每个已有字段一行
     QStringList extraFieldNames;

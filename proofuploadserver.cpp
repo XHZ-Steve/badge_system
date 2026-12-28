@@ -10,7 +10,10 @@
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
+#include <QTimer>
+#include <QUrl>
 #include <QUuid>
 
 namespace {
@@ -110,7 +113,9 @@ void ProofUploadServer::onDiscoveryReadyRead()
         QByteArray request;
         request.resize(int(m_discovery->pendingDatagramSize()));
         m_discovery->readDatagram(request.data(), request.size(), &sender, &senderPort);
-        if (!isLanAddress(sender) || request.trimmed() != kDiscoveryRequest || !isListening()) continue;
+        const QByteArray trimmed = request.trimmed();
+        if (!isLanAddress(sender) || !isListening()) continue;
+        if (trimmed != kDiscoveryRequest && trimmed != "BADGE_MOBILE_DISCOVER_V1") continue;
         QJsonObject response;
         response.insert(QStringLiteral("type"), QStringLiteral("badge-proof-listener"));
         response.insert(QStringLiteral("version"), 1);
@@ -119,6 +124,11 @@ void ProofUploadServer::onDiscoveryReadyRead()
         response.insert(QStringLiteral("port"), int(uploadPort()));
         response.insert(QStringLiteral("token"), m_token);
         response.insert(QStringLiteral("registration_url"), m_registrationUrl);
+        const QUrl regUrl(m_registrationUrl);
+        if (!regUrl.host().isEmpty()) {
+            response.insert(QStringLiteral("master_host"), regUrl.host());
+            response.insert(QStringLiteral("mobile_port"), 17896);
+        }
         m_discovery->writeDatagram(QJsonDocument(response).toJson(QJsonDocument::Compact),
                                    sender, senderPort);
     }
@@ -133,7 +143,17 @@ void ProofUploadServer::onNewConnection()
             socket->deleteLater();
             continue;
         }
+        // 每个请求都有大小限制；连接数和等待时间也必须有上限。
+        if (m_buffers.size() >= 16) {
+            sendResponse(socket, 503, jsonError(QStringLiteral("接收端繁忙，请稍后重试")));
+            socket->deleteLater();
+            continue;
+        }
         m_buffers.insert(socket, {});
+        QTimer::singleShot(30000, socket, [this, socket] {
+            if (m_buffers.contains(socket))
+                sendResponse(socket, 408, jsonError(QStringLiteral("上传等待超时")));
+        });
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] { processSocket(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             m_buffers.remove(socket);
@@ -204,12 +224,12 @@ void ProofUploadServer::processSocket(QTcpSocket *socket)
     }
     const QString target = directory.filePath(
         QStringLiteral(".proof-inbox/%1.jpg").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-    QFile file(target);
-    if (!file.open(QIODevice::WriteOnly) || file.write(normalized) != normalized.size()) {
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly) || file.write(normalized) != normalized.size()
+        || !file.commit()) {
         sendResponse(socket, 500, jsonError(QStringLiteral("登记端无法保存图片")));
         return;
     }
-    file.close();
     QString originalName = QString::fromUtf8(QByteArray::fromBase64(headers.value("x-proof-name-b64")));
     if (originalName.isEmpty()) originalName = QStringLiteral("手机证明照片.jpg");
     emit proofReceived(QDir::cleanPath(target), QFileInfo(originalName).fileName());
@@ -225,7 +245,8 @@ void ProofUploadServer::sendResponse(QTcpSocket *socket, int status, const QByte
 {
     const QByteArray phrase = status == 200 ? "OK" : status == 400 ? "Bad Request"
         : status == 403 ? "Forbidden" : status == 404 ? "Not Found"
-        : status == 413 ? "Payload Too Large" : "Internal Server Error";
+        : status == 408 ? "Request Timeout" : status == 413 ? "Payload Too Large"
+        : status == 503 ? "Service Unavailable" : "Internal Server Error";
     QByteArray response = "HTTP/1.1 " + QByteArray::number(status) + ' ' + phrase + "\r\n";
     response += "Content-Type: " + contentType + "\r\n";
     response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";

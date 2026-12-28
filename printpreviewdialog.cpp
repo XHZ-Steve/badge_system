@@ -47,8 +47,8 @@ public:
 
     void setOffsetMm(qreal xMm, qreal yMm)
     {
-        m_xMm = qBound(0.0, xMm, A4_W_MM - m_cardSize.width());
-        m_yMm = qBound(0.0, yMm, A4_H_MM - m_cardSize.height());
+        m_xMm = qBound(-m_cardSize.width(), xMm, A4_W_MM);
+        m_yMm = qBound(-m_cardSize.height(), yMm, A4_H_MM);
         update();
     }
 
@@ -186,11 +186,11 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         auto *posBox = new QGroupBox(QStringLiteral("打印位置 (mm)"));
         auto *posLay = new QFormLayout(posBox);
         m_xSpin = new QDoubleSpinBox;
-        m_xSpin->setRange(0.0, A4_W_MM - m_cardSize.width());
+        m_xSpin->setRange(-m_cardSize.width(), A4_W_MM);
         m_xSpin->setDecimals(2);
         m_xSpin->setSuffix(QStringLiteral(" mm"));
         m_ySpin = new QDoubleSpinBox;
-        m_ySpin->setRange(0.0, A4_H_MM - m_cardSize.height());
+        m_ySpin->setRange(-m_cardSize.height(), A4_H_MM);
         m_ySpin->setDecimals(2);
         m_ySpin->setSuffix(QStringLiteral(" mm"));
         posLay->addRow(QStringLiteral("X 偏移:"), m_xSpin);
@@ -237,12 +237,14 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         printBtn->setStyleSheet(QStringLiteral("font-size:14px;font-weight:bold;padding:6px 24px;"));
         auto *closeBtn = new QPushButton(QStringLiteral("关闭"));
         const auto updateFit = [this, tip, printBtn] {
+            const bool hasPrinter = !m_printerCombo->currentData().isValid();
             const auto printable = m_preview->printableArea();
             const QRectF card(QPointF(offsetXMm(), offsetYMm()), cardSizeMm());
-            const bool fits = printable.adjusted(-0.05, -0.05, 0.05, 0.05).contains(card);
-            printBtn->setEnabled(fits);
-            tip->setText(!printable.isValid() ? QStringLiteral("未检测到可用的打印区域")
-                : !fits ? QStringLiteral("卡片超出虚线范围。请调整位置，或返回版面设置修改尺寸。")
+            const bool fits = !printable.isValid()
+                || printable.adjusted(-0.05, -0.05, 0.05, 0.05).contains(card);
+            printBtn->setEnabled(hasPrinter);
+            tip->setText(!hasPrinter ? QStringLiteral("未检测到可用打印机")
+                : !fits ? QStringLiteral("提示：卡片已超出虚线安全边，将按当前偏移直接打印。")
                         : QString());
             tip->setVisible(!tip->text().isEmpty());
         };

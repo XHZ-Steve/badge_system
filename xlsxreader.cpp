@@ -139,6 +139,11 @@ QVector<XlsxReader::ZipEntry> XlsxReader::parseZip(const QByteArray &data, QStri
 
 QByteArray XlsxReader::extractEntry(const QByteArray &zip, const ZipEntry &e, QString *err)
 {
+    constexpr qint64 maxEntryBytes = 256LL * 1024 * 1024;
+    if (e.uncompressedSize > maxEntryBytes) {
+        if (err) *err = "zip: entry too large";
+        return {};
+    }
     const char *p = zip.constData();
     qint64 pos = e.localHeaderOffset;
     if (pos + 30 > zip.size()) { if (err) *err = "zip: bad local header"; return QByteArray(); }
@@ -147,6 +152,7 @@ QByteArray XlsxReader::extractEntry(const QByteArray &zip, const ZipEntry &e, QS
     quint16 nameLen = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p + pos + 26));
     quint16 extraLen = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p + pos + 28));
     qint64 dataPos = pos + 30 + nameLen + extraLen;
+    if (dataPos > zip.size()) { if (err) *err = "zip: bad entry offset"; return {}; }
 
     if (e.compression == 0) {
         qint64 sz = e.uncompressedSize;
@@ -206,7 +212,10 @@ QByteArray XlsxReader::extractEntry(const QByteArray &zip, const ZipEntry &e, QS
         if (rc == Z_BUF_ERROR && strm.avail_out == 0) {
             // 输出满了: 扩容 2x
             qint64 used = strm.total_out;
-            qint64 newCap = qMax<qint64>(out.size() * 2, out.size() + qint64(1) << 20);
+            qint64 newCap = qMin(maxEntryBytes,
+                                    qMax<qint64>(out.size() * 2,
+                                                 out.size() + (qint64(1) << 20)));
+            if (newCap <= out.size()) break;
             out.resize(int(newCap));
             strm.next_out = reinterpret_cast<Bytef*>(out.data() + used);
             strm.avail_out = uInt(newCap - used);
@@ -285,8 +294,11 @@ QStringList XlsxReader::parseSharedStrings(const QByteArray &xml)
     return out;
 }
 
-QVector<QStringList> XlsxReader::parseSheet(const QByteArray &xml, const QStringList &shared)
+QVector<QStringList> XlsxReader::parseSheet(const QByteArray &xml, const QStringList &shared,
+                                           QString *err)
 {
+    constexpr int maxRows = 1'048'576;
+    constexpr int maxColumns = 16'384;
     QVector<QStringList> rows;
     rows.append(QStringList()); // 占位, row=1 开始
     QXmlStreamReader r(xml);
@@ -299,13 +311,21 @@ QVector<QStringList> XlsxReader::parseSheet(const QByteArray &xml, const QString
         r.readNext();
         if (r.isStartElement() && r.name() == "row") {
             // 解析 <row r="12"> 的行号
-            int rowR = 0;
+            qint64 rowR = 0;
             QString rowRStr = r.attributes().value("r").toString();
             for (QChar ch : rowRStr) {
                 ushort u = ch.unicode();
                 if (u >= '0' && u <= '9') rowR = rowR * 10 + int(u - '0');
+                if (rowR > maxRows) {
+                    if (err) *err = QStringLiteral("工作表行号超出 Excel 范围");
+                    return {};
+                }
             }
             if (rowR <= 0) rowR = lastRi + 1; // row 行号缺失: 递增
+            if (rowR > maxRows) {
+                if (err) *err = QStringLiteral("工作表行数超出 Excel 范围");
+                return {};
+            }
             lastRi = rowR;
 
             int lastCiInRow = 0; // 当前行的列号增量 (用于 cell 无 r 属性的 OOXML 标准写法)
@@ -331,24 +351,45 @@ QVector<QStringList> XlsxReader::parseSheet(const QByteArray &xml, const QString
                         }
                     }
                     // ===== 解析 cell 坐标 (r 属性缺失时按行内 lastCi 递增) =====
-                    int ci = 0;
-                    int ri = 0;
+                    qint64 ci = 0;
+                    qint64 ri = 0;
                     if (!curCellRef.isEmpty()) {
                         bool inLetter = true;
                         for (QChar ch : curCellRef) {
                             ushort u = ch.unicode();
                             if (inLetter) {
-                                if (u >= 'A' && u <= 'Z') { ci = ci * 26 + int(u - 'A' + 1); continue; }
-                                else if (u >= 'a' && u <= 'z') { ci = ci * 26 + int(u - 'a' + 1); continue; }
+                                if (u >= 'A' && u <= 'Z') {
+                                    ci = ci * 26 + int(u - 'A' + 1);
+                                    if (ci > maxColumns) {
+                                        if (err) *err = QStringLiteral("单元格列号超出 Excel 范围");
+                                        return {};
+                                    }
+                                    continue;
+                                } else if (u >= 'a' && u <= 'z') {
+                                    ci = ci * 26 + int(u - 'a' + 1);
+                                    if (ci > maxColumns) {
+                                        if (err) *err = QStringLiteral("单元格列号超出 Excel 范围");
+                                        return {};
+                                    }
+                                    continue;
+                                }
                                 inLetter = false;
                             }
                             if (u >= '0' && u <= '9') ri = ri * 10 + int(u - '0');
+                            if (ci > maxColumns || ri > maxRows) {
+                                if (err) *err = QStringLiteral("单元格坐标超出 Excel 范围");
+                                return {};
+                            }
                         }
                     }
                     // cell 无 r 属性 / 解析失败: 按 OOXML row-major 规则: 同一行内紧接上一列+1; 行号继承 row 的 r
                     if (ci == 0) ci = lastCiInRow + 1;
                     if (ri == 0) ri = rowR;
                     if (ci <= 0 || ri <= 0) continue;
+                    if (ci > maxColumns || ri > maxRows) {
+                        if (err) *err = QStringLiteral("单元格坐标超出 Excel 范围");
+                        return {};
+                    }
                     lastCiInRow = ci;
                     while (rows.size() <= ri) rows.append(QStringList());
                     QStringList &rowList = rows[ri - 1];
@@ -387,6 +428,10 @@ QVector<XlsxSheet> XlsxReader::readAllSheets(const QString &filePath, QString *e
         return readLegacyXls(filePath, err);
     QFile f(filePath);
     if (!f.open(QIODevice::ReadOnly)) { if (err) *err = f.errorString(); return {}; }
+    if (f.size() > 128LL * 1024 * 1024) {
+        if (err) *err = QStringLiteral("Excel 文件超过 128 MB，无法安全读取。");
+        return {};
+    }
     QByteArray data = f.readAll();
     f.close();
     QString zipErr;
@@ -468,7 +513,12 @@ QVector<XlsxSheet> XlsxReader::readAllSheets(const QString &filePath, QString *e
             diagnostics.append(QStringLiteral("%1 解压失败: %2").arg(sheetEntry, extraErr));
             continue;
         }
-        auto rows = parseSheet(sheetXml, shared);
+        QString sheetError;
+        auto rows = parseSheet(sheetXml, shared, &sheetError);
+        if (!sheetError.isEmpty()) {
+            if (err) *err = QStringLiteral("%1：%2").arg(sheetEntry, sheetError);
+            return {};
+        }
         while (!rows.isEmpty() && rows.first().isEmpty()) rows.removeFirst();
         for (auto &row : rows)
             while (!row.isEmpty() && row.last().trimmed().isEmpty()) row.removeLast();

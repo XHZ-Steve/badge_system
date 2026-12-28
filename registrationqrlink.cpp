@@ -178,12 +178,11 @@ void RegistrationQrLink::exportCode()
     const QImage image = registrationQrImage(*m_code, 1200);
     m_openTimer.stop();
     m_popup->hide();
-    QFileDialog dialog(window(), QStringLiteral("导出登记二维码"), QString(), QStringLiteral("PNG 图片 (*.png)"));
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setDefaultSuffix(QStringLiteral("png"));
-    dialog.selectFile(QStringLiteral("登记二维码.png"));
-    if (dialog.exec() != QDialog::Accepted) return;
-    QSaveFile file(dialog.selectedFiles().first());
+    const QString target = QFileDialog::getSaveFileName(
+        window(), QStringLiteral("导出登记二维码"), QStringLiteral("登记二维码.png"),
+        QStringLiteral("PNG 图片 (*.png)"));
+    if (target.isEmpty()) return;
+    QSaveFile file(target);
     const bool saved = file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
     emit operationStatus(saved ? QStringLiteral("登记二维码已导出") : QStringLiteral("二维码 PNG 保存失败"));
 }

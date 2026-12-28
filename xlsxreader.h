@@ -32,7 +32,8 @@ private:
     static QVector<ZipEntry> parseZip(const QByteArray &data, QString *err);
     static QByteArray extractEntry(const QByteArray &zip, const ZipEntry &e, QString *err);
     static QStringList parseSharedStrings(const QByteArray &xml);
-    static QVector<QStringList> parseSheet(const QByteArray &xml, const QStringList &shared);
+    static QVector<QStringList> parseSheet(const QByteArray &xml, const QStringList &shared,
+                                           QString *err);
 };
 
 #endif

@@ -41,6 +41,7 @@ class QKeyEvent;
 class BadgeTransformPreview;
 class BadgeZoomOverlay;
 class ProofUploadServer;
+class MobileRegistrationServer;
 template <typename T> class QFutureWatcher;
 
 #include <functional>
@@ -220,10 +221,15 @@ private:
     void buildUi();
     void scheduleFaceIndex();
     void updateWebRegistration();
+    void updateMobileRegistration();
+    QJsonObject remotePricesJson() const;
+    QJsonObject handleRemoteRegistration(const QJsonObject &fields, const QString &source, int *statusCode = nullptr);
     void confirmWebRegistrationPayment();
     void refreshPendingPayments();
     QTableWidget *m_pendingPaymentTable = nullptr;
     QHttpServer *m_webRegistration = nullptr;
+    MobileRegistrationServer *m_mobileRegistration = nullptr;
+    QByteArray m_registrationSecret;
     RegistrationQrLink *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;
     bool m_faceIndexPending = false;
@@ -430,9 +436,9 @@ private:
     int m_netReqId = 0;
     QMap<int, std::function<void(const QJsonObject&)>> m_pendingReplies; // 请求id → 回复处理
 
-    // 冲突确认队列 (主机): type 0=信息不一致 1=无此人 2=同名多候选
+    // 冲突确认队列 (主机): type 1=无此人 2=同名多候选
     struct ConflictItem {
-        int type = 0;
+        int type = -1;
         TaskProto::PrintTask task;
         QVector<Student> candidates;
     };

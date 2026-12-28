@@ -65,7 +65,8 @@ int main(int argc, char **argv)
         auto *cohort = qobject_cast<QLineEdit *>(field(dialog, QStringLiteral("届数:")));
         auto *cls = qobject_cast<QComboBox *>(field(dialog, QStringLiteral("班级:")));
         auto *ok = button(dialog, QStringLiteral("确定"));
-        if (!name || !cohort || !cls || !ok) { dialog->reject(); return; }
+        auto *pickPhoto = button(dialog, QStringLiteral("选择照片…"));
+        if (!name || !cohort || !cls || !ok || !pickPhoto) { dialog->reject(); return; }
         name->setText(QStringLiteral(" 新姓名 "));
         cls->setCurrentText(QStringLiteral("26计算机班"));
         cohort->clear();

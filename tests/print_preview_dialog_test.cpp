@@ -84,11 +84,23 @@ int main(int argc, char **argv)
         std::cerr << "FAILED: print preview reset position\n";
         return 1;
     }
-    if (dialog.cardSizeMm() != layoutSize || spins[0]->maximum() != 156
+    if (dialog.cardSizeMm() != layoutSize || spins[0]->minimum() >= 0 || spins[1]->minimum() >= 0
+        || spins[0]->maximum() != 210 || spins[1]->maximum() != 297
         || !labelFor(QStringLiteral("54 × 85.6 mm")) || dialog.findChildren<QComboBox *>().size() != 1) {
-        std::cerr << "FAILED: print preview uses read-only layout size\n";
+        std::cerr << "FAILED: print preview uses read-only layout size and unrestricted offsets\n";
         return 1;
     }
+    spins[1]->setValue(0.0);
+    if (dialog.offsetYMm() != 0.0) {
+        std::cerr << "FAILED: print preview zero Y offset\n";
+        return 1;
+    }
+    spins[1]->setValue(-5.5);
+    if (dialog.offsetYMm() != -5.5) {
+        std::cerr << "FAILED: print preview negative Y offset\n";
+        return 1;
+    }
+    reset->click();
     if (dialog.offsetXMm() != 78) return 1;
     const QRectF output = BadgePrintGeometry::deviceRect({25.4, 50.8}, dialog.cardSizeMm(), 300);
     if (qAbs(output.x() - 300) > 0.01 || qAbs(output.y() - 600) > 0.01

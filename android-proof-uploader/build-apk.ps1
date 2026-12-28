@@ -1,8 +1,15 @@
 $ErrorActionPreference = 'Stop'
 
 $projectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$sdkDir = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
-$buildToolsDir = Join-Path $sdkDir 'build-tools\36.1.0'
+$sdkCandidates = @(
+    $env:ANDROID_HOME,
+    (Join-Path $env:LOCALAPPDATA 'Android\Sdk'),
+    (Join-Path $env:USERPROFILE '.codex\visualizations\2026\10\31\01a1904b-1b72-7012-ad03-83452617bc42\AgentPaw\sdk')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+$sdkDir = $sdkCandidates | Select-Object -First 1
+if (-not $sdkDir) { throw 'Android SDK directory not found.' }
+$buildToolsDir = Get-ChildItem -Path (Join-Path $sdkDir 'build-tools') -Directory |
+    Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
 $androidJar = Join-Path $sdkDir 'platforms\android-36\android.jar'
 $workDir = Join-Path $projectDir 'manual-build'
 $resolvedProject = [IO.Path]::GetFullPath($projectDir)
@@ -25,7 +32,8 @@ $javac = 'C:\Program Files\Java\jdk-17\bin\javac.exe'
 $jar = 'C:\Program Files\Java\jdk-17\bin\jar.exe'
 $manifest = Join-Path $projectDir 'app\src\main\AndroidManifest.xml'
 $resources = Join-Path $projectDir 'app\src\main\res'
-$source = Join-Path $projectDir 'app\src\main\java\com\badgesystem\proofuploader\MainActivity.java'
+$javaDir = Join-Path $projectDir 'app\src\main\java\com\badgesystem\proofuploader'
+$sources = Get-ChildItem -Path $javaDir -Filter '*.java' | ForEach-Object { $_.FullName }
 $compiledResources = Join-Path $resolvedWork 'resources.zip'
 $unsignedApk = Join-Path $resolvedWork 'unsigned.apk'
 $alignedApk = Join-Path $resolvedWork 'aligned.apk'
@@ -44,7 +52,7 @@ if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 $generatedR = Join-Path $resolvedWork 'generated\com\badgesystem\proofuploader\R.java'
 & $javac -encoding UTF-8 -source 17 -target 17 -cp $androidJar `
-    -d (Join-Path $resolvedWork 'classes') $generatedR $source
+    -d (Join-Path $resolvedWork 'classes') $generatedR @sources
 if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
 & $jar cf $classesJar -C (Join-Path $resolvedWork 'classes') .
 if ($LASTEXITCODE -ne 0) { throw 'jar failed' }

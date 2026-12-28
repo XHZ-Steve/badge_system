@@ -11,6 +11,10 @@
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHeaderView>
@@ -437,20 +441,93 @@ void MainWindow::onImportRoster()
     }
 }
 
+#ifdef Q_OS_WIN
+static QStringList pickNativeFoldersWin(QWidget *parent, const QString &title,
+                                        const QString &acceptLabel, const QString &initialDir,
+                                        bool *ok = nullptr)
+{
+    if (ok) *ok = false;
+    QStringList selected;
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool needUninit = SUCCEEDED(hrInit);
+
+    IFileOpenDialog *dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT
+                               | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(reinterpret_cast<LPCWSTR>(title.utf16()));
+        if (!acceptLabel.isEmpty())
+            dialog->SetOkButtonLabel(reinterpret_cast<LPCWSTR>(acceptLabel.utf16()));
+        if (!initialDir.isEmpty()) {
+            const QString nativeDir = QDir::toNativeSeparators(initialDir);
+            IShellItem *folderItem = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(
+                    reinterpret_cast<LPCWSTR>(nativeDir.utf16()), nullptr, IID_PPV_ARGS(&folderItem)))
+                && folderItem) {
+                dialog->SetFolder(folderItem);
+                folderItem->Release();
+            }
+        }
+        HWND owner = parent ? reinterpret_cast<HWND>(parent->winId()) : nullptr;
+        hr = dialog->Show(owner);
+        if (SUCCEEDED(hr)) {
+            IShellItemArray *results = nullptr;
+            if (SUCCEEDED(dialog->GetResults(&results)) && results) {
+                DWORD count = 0;
+                results->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem *item = nullptr;
+                    if (SUCCEEDED(results->GetItemAt(i, &item)) && item) {
+                        PWSTR path = nullptr;
+                        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                            selected.append(QDir::fromNativeSeparators(QString::fromWCharArray(path)));
+                            CoTaskMemFree(path);
+                        }
+                        item->Release();
+                    }
+                }
+                results->Release();
+            }
+            if (ok) *ok = true;
+        } else if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            if (ok) *ok = true;
+        }
+        dialog->Release();
+    }
+    if (needUninit) CoUninitialize();
+    return selected;
+}
+#endif
+
 void MainWindow::onImportPhotos()
 {
-    QFileDialog folderDialog(this, QStringLiteral("选择一个或多个学生图片文件夹"),
-                             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
-    folderDialog.setFileMode(QFileDialog::Directory);
-    folderDialog.setOption(QFileDialog::ShowDirsOnly, true);
-    folderDialog.setOption(QFileDialog::DontResolveSymlinks, true);
-    // Windows 原生目录选择器不支持多选，使用 Qt 选择器并为目录视图开启扩展选择。
-    folderDialog.setOption(QFileDialog::DontUseNativeDialog, true);
-    folderDialog.setLabelText(QFileDialog::Accept, QStringLiteral("导入所选文件夹"));
-    for (QAbstractItemView *view : folderDialog.findChildren<QAbstractItemView *>())
-        view->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    if (folderDialog.exec() != QDialog::Accepted) return;
-    const QStringList rootDirectories = folderDialog.selectedFiles();
+    const QString initialDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    QStringList rootDirectories;
+#ifdef Q_OS_WIN
+    bool nativeOk = false;
+    rootDirectories = pickNativeFoldersWin(
+        this,
+        QStringLiteral("选择一个或多个学生图片文件夹"),
+        QStringLiteral("导入所选文件夹"),
+        initialDir,
+        &nativeOk);
+    if (!nativeOk) {
+        const QString fallback = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择学生图片文件夹"), initialDir,
+            QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+        if (!fallback.isEmpty()) rootDirectories.append(fallback);
+    }
+#else
+    const QString picked = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择学生图片文件夹"), initialDir,
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (!picked.isEmpty()) rootDirectories.append(picked);
+#endif
     if (rootDirectories.isEmpty()) return;
 
     QVector<Student> allStudents = m_db.getAll();

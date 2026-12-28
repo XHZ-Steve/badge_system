@@ -71,6 +71,7 @@
 #include <QHeaderView>
 #include <QDateTime>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QRadioButton>
 #include <QButtonGroup>
 #include <QPrinter>
@@ -79,6 +80,8 @@
 #include <QPageSize>
 #include <QPageLayout>
 #include <QFile>
+#include <QSaveFile>
+#include <QTemporaryDir>
 #include <QBuffer>
 #include <QTextStream>
 #include <QCloseEvent>
@@ -110,6 +113,7 @@
 #include <QTimer>
 #include <QApplication>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QProcess>
 #include <QUrl>
@@ -259,8 +263,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     if (!m_db.open(dbPath)) {
         QMessageBox::critical(nullptr, QStringLiteral("错误"),
                               QStringLiteral("数据库打开失败: %1").arg(m_db.lastError()));
+        m_startupAllowed = false;
+        return;
     }
-    m_db.initSchema();
+    if (!m_db.initSchema()) {
+        QMessageBox::critical(nullptr, QStringLiteral("错误"),
+                              QStringLiteral("数据库初始化失败: %1").arg(m_db.lastError()));
+        m_db.close();
+        m_startupAllowed = false;
+        return;
+    }
     m_dbPath = dbPath;
 
     buildUi();
@@ -1014,9 +1026,10 @@ bool MainWindow::applyTaskUndoState(const QVector<TaskProto::PrintTask> &target,
         if (!task.proofPath.isEmpty() && proofData.contains(QDir::cleanPath(task.proofPath))
             && !QFileInfo::exists(task.proofPath)) {
             QDir().mkpath(QFileInfo(task.proofPath).absolutePath());
-            QFile proof(task.proofPath);
+            QSaveFile proof(task.proofPath);
             const QByteArray data = proofData.value(QDir::cleanPath(task.proofPath));
-            if (!proof.open(QIODevice::WriteOnly) || proof.write(data) != data.size())
+            if (!proof.open(QIODevice::WriteOnly) || proof.write(data) != data.size()
+                || !proof.commit())
                 ok = false;
         }
         if (!m_db.upsertPrintTask(task)
@@ -1642,12 +1655,6 @@ bool MainWindow::sendBadgesToPrinter(const QVector<QImage> &images,
     QPrinter printer(QPrinter::HighResolution);
     BadgePrintGeometry::configure(printer, printerName);
     const QPointF offset(offXmm, offYmm);
-    if (printer.pageLayout().pageSize().id() != QPageSize::A4
-        || !BadgePrintGeometry::printableArea(printer).adjusted(-0.05, -0.05, 0.05, 0.05)
-                .contains(QRectF(offset, cardSize))) {
-        if (err) *err = QStringLiteral("卡片超出打印机可打印区域");
-        return false;
-    }
     printer.setCopyCount(copies);
 
     QPainter p(&printer);
@@ -2158,6 +2165,9 @@ void MainWindow::applyRole(int role)
             connect(m_proofUploadServer, &ProofUploadServer::proofReceived, this,
                     [this](const QString &path, const QString &originalName) {
                 if (m_role != 1 || !m_regProofEdit) return;
+                const QString previous = m_regProofEdit->text().trimmed();
+                if (!previous.isEmpty() && previous != path)
+                    deleteManagedProofImage(previous);
                 m_regProofEdit->setText(path);
                 showTempStatus(QStringLiteral("已从手机接收证明图片：%1").arg(originalName));
                 logOperation(QStringLiteral("接收手机证明图片"), originalName);
@@ -2854,20 +2864,23 @@ void MainWindow::editPrintTaskStudent(const QString &taskKey, int focusField)
 void MainWindow::deleteManagedProofImage(const QString &path)
 {
     if (path.trimmed().isEmpty()) return;
-    const QString absolute = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    const QString proofRoot = QDir::cleanPath(QDir(m_databaseDir).filePath(QStringLiteral(".proofs")));
-    const QString inboxRoot = QDir::cleanPath(QDir(m_databaseDir).filePath(QStringLiteral(".proof-inbox")));
+    const QString absolute = QDir::fromNativeSeparators(
+        QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    const QString proofRoot = QDir::fromNativeSeparators(
+        QDir::cleanPath(QDir(m_databaseDir).filePath(QStringLiteral(".proofs"))));
+    const QString inboxRoot = QDir::fromNativeSeparators(
+        QDir::cleanPath(QDir(m_databaseDir).filePath(QStringLiteral(".proof-inbox"))));
 #ifdef Q_OS_WIN
     const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
 #else
     const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
 #endif
     const auto within = [&](const QString &root) {
-        return absolute.startsWith(root + QDir::separator(), sensitivity);
+        return absolute.startsWith(root + QLatin1Char('/'), sensitivity);
     };
     if (!within(proofRoot) && !within(inboxRoot)) return; // 永不删除用户自行选择的源图片。
     for (const auto &other : m_db.printTasks()) {
-        if (QDir::cleanPath(QFileInfo(other.proofPath).absoluteFilePath())
+        if (QDir::fromNativeSeparators(QDir::cleanPath(QFileInfo(other.proofPath).absoluteFilePath()))
             .compare(absolute, sensitivity) == 0)
             return; // 仍被其他任务引用。
     }
@@ -2924,6 +2937,7 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
     TaskProto::PrintTask t = TaskProto::taskFromJson(msg.value(QStringLiteral("task")).toObject());
     if (t.taskKey.isEmpty()) t.taskKey = TaskProto::newTaskKey();
     const TaskProto::PrintTask previousTask = m_db.printTask(t.taskKey);
+    bool proofFileExisted = false;
     if (!previousTask.taskKey.isEmpty()
         && (previousTask.slaveId != slaveId || previousTask.paid
             || previousTask.status == QStringLiteral("已覆盖") || previousTask.status == QStringLiteral("已完成"))) {
@@ -2951,9 +2965,11 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
         }
         const QString target = proofDirectory.filePath(
             QStringLiteral(".proofs/%1.jpg").arg(proofStorageKey(t.taskKey)));
-        QFile proofFile(target);
+        proofFileExisted = QFileInfo::exists(target);
+        QSaveFile proofFile(target);
         if (!proofFile.open(QIODevice::WriteOnly)
-            || proofFile.write(t.proofImageData) != t.proofImageData.size()) {
+            || proofFile.write(t.proofImageData) != t.proofImageData.size()
+            || !proofFile.commit()) {
             if (m_netServer)
                 m_netServer->pushToSlave(slaveId, TaskProto::makeAckTask(
                     t.taskKey, false, QString(), QStringLiteral("管理端无法写入证明图片")));
@@ -3052,7 +3068,6 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
         }
         return;
     }
-    if (item.type >= 0) m_conflictQueue.append(item);
 
     // 同一人员同时只保留最新的一条登记任务。旧任务保留为内部墓碑，
     // 防止原登记端断线重连后把被覆盖的任务再次上传。
@@ -3068,10 +3083,15 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
 
     // 任务本身以从机登记为准进入打印队列 (打印不受数据库冲突影响)
     const bool saved = m_db.upsertPrintTask(t);
-    if (!saved)
+    if (!saved) {
+        if (!proofFileExisted && !t.proofPath.isEmpty()) QFile::remove(t.proofPath);
         logOperation(QStringLiteral("任务保存失败"),
                      QStringLiteral("%1: %2").arg(t.name, m_db.lastError()));
+    }
     if (saved) {
+        if (item.type >= 0) m_conflictQueue.append(item);
+        if (!previousTask.proofPath.isEmpty() && previousTask.proofPath != t.proofPath)
+            deleteManagedProofImage(previousTask.proofPath);
         for (const TaskProto::PrintTask &old : std::as_const(supersededTasks)) {
             m_db.updatePrintTaskStatus(old.taskKey, QStringLiteral("已覆盖"));
             deleteManagedProofImage(old.proofPath);
@@ -3130,35 +3150,7 @@ void MainWindow::processNextConflict()
         const TaskProto::PrintTask &t = item.task;
         m_conflictDialogOpen = true;
 
-        if (item.type == 0) {
-            // 信息不一致: 走读↔住宿 / 班级变更
-            const Student &s = item.candidates.first();
-            QStringList diffs;
-            if (s.className != t.className)
-                diffs << QStringLiteral("班级: 数据库「%1」→ 登记「%2」").arg(s.className, t.className);
-            if (s.boarding != t.boarding)
-                diffs << QStringLiteral("走读/住宿: 数据库「%1」→ 登记「%2」").arg(s.boarding, t.boarding);
-            QMessageBox box(this);
-            box.setWindowTitle(QStringLiteral("数据不一致 - 需管理员确认"));
-            box.setIcon(QMessageBox::Warning);
-            box.setText(QStringLiteral("登记端「%1」提交的信息与人员数据库不一致:\n\n  %2\n\n是否以登记端信息为准修改数据库？")
-                             .arg(t.source, diffs.join(QStringLiteral("\n  "))));
-            QPushButton *upd = box.addButton(QStringLiteral("以登记端信息更新"), QMessageBox::YesRole);
-            QPushButton *keep = box.addButton(QStringLiteral("仅登记打印, 数据库不变"), QMessageBox::NoRole);
-            upd->setStyleSheet(QStringLiteral("font-weight:bold;"));
-            box.exec();
-            if (box.clickedButton() == upd) {
-                Student ns = s;
-                if (!t.className.isEmpty()) ns.className = t.className;
-                if (!t.boarding.isEmpty()) ns.boarding = t.boarding;
-                m_db.updateOne(ns);
-                logOperation(QStringLiteral("管理员确认-更新数据库"),
-                             QStringLiteral("%1: %2").arg(t.name, diffs.join(QStringLiteral("; "))));
-            } else if (box.clickedButton() == keep) {
-                logOperation(QStringLiteral("管理员选择-数据库不变"),
-                             QStringLiteral("%1: %2").arg(t.name, diffs.join(QStringLiteral("; "))));
-            }
-        } else if (item.type == 1) {
+        if (item.type == 1) {
             // 数据库无此人: 询问是否新增
             QMessageBox box(this);
             box.setWindowTitle(QStringLiteral("新学生 - 需管理员确认"));
@@ -3631,10 +3623,14 @@ bool reasonRequiresProof(const QString &reason)
 
 QString proofStorageKey(const QString &taskKey)
 {
-    QString key = taskKey.trimmed();
+    const QString original = taskKey.trimmed();
+    QString key = original;
     key.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")), QStringLiteral("_"));
-    key = key.left(96);
-    return key.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : key;
+    if (key.isEmpty()) return QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (key == original && key.size() <= 96) return key;
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(original.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+    return key.left(64) + QLatin1Char('-') + digest;
 }
 
 QByteArray normalizedProofImage(const QString &path, QString *error)
@@ -3678,24 +3674,12 @@ bool prepareRegistrationProof(TaskProto::PrintTask *task, const QString &databas
     }
     const QString target = directory.filePath(
         QStringLiteral(".proofs/%1.jpg").arg(proofStorageKey(task->taskKey)));
-    QFile file(target);
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()) {
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()
+        || !file.commit()) {
         if (error) *error = QStringLiteral("无法保存证明图片：%1").arg(target);
         return false;
     }
-    file.close();
-    // 手机上传的收件箱文件只是提交前临时件；转入任务专属 .proofs 后立即清理，
-    // 避免任务删除时还残留一份不可追踪的重复证明。
-    const QString inboxRoot = QDir::cleanPath(
-        QDir(databaseDir).filePath(QStringLiteral(".proof-inbox"))) + QDir::separator();
-#ifdef Q_OS_WIN
-    const Qt::CaseSensitivity pathSensitivity = Qt::CaseInsensitive;
-#else
-    const Qt::CaseSensitivity pathSensitivity = Qt::CaseSensitive;
-#endif
-    if (sourcePath.compare(QDir::cleanPath(target), pathSensitivity) != 0
-        && sourcePath.startsWith(inboxRoot, pathSensitivity))
-        QFile::remove(sourcePath);
     task->proofPath = QDir::cleanPath(target);
     task->proofImageData = data;
     return true;
@@ -3925,6 +3909,7 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
     const int choice = showPaymentDialog(task);
     if (choice != 1 && choice != 2) return false;
 
+    const QString sourceProofPath = task.proofPath;
     QString proofError;
     if (!prepareRegistrationProof(&task, m_databaseDir, &proofError)) {
         QMessageBox::warning(this, QStringLiteral("证明图片无效"), proofError);
@@ -3954,6 +3939,8 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
                              QStringLiteral("登记记录未保存：%1").arg(m_db.lastError()));
         return false;
     }
+    if (!sourceProofPath.isEmpty() && sourceProofPath != task.proofPath)
+        deleteManagedProofImage(sourceProofPath);
     QVector<TaskProto::PrintTask> removedDuplicates;
     for (const TaskProto::PrintTask &old : std::as_const(localDuplicates))
         if (m_db.deletePrintTask(old.taskKey)) removedDuplicates.append(old);

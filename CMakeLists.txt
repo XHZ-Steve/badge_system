@@ -48,6 +48,8 @@ add_executable(BadgeSystem WIN32
     netclient.cpp
     proofuploadserver.h
     proofuploadserver.cpp
+    mobileregistrationserver.h
+    mobileregistrationserver.cpp
     tableheaderbehavior.h
     tableheaderbehavior.cpp
     tablestatusdelegate.h
@@ -178,6 +180,14 @@ if(BUILD_TESTING)
     target_include_directories(BadgeProofUploadTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgeProofUploadTests PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
     add_test(NAME BadgeProofUploadTests COMMAND BadgeProofUploadTests)
+    add_executable(BadgeMobileRegistrationTests
+        tests/mobile_registration_server_test.cpp
+        mobileregistrationserver.h
+        mobileregistrationserver.cpp
+    )
+    target_include_directories(BadgeMobileRegistrationTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeMobileRegistrationTests PRIVATE Qt6::Core Qt6::Network)
+    add_test(NAME BadgeMobileRegistrationTests COMMAND BadgeMobileRegistrationTests)
     add_executable(BadgeTableHeaderTests
         tests/table_header_behavior_test.cpp
         tableheaderbehavior.h
