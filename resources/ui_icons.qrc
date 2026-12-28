@@ -1,0 +1,13 @@
+<RCC>
+    <qresource prefix="/resources/ui">
+        <file alias="chevron-up-dark.svg">ui/chevron-up-dark.svg</file>
+        <file alias="chevron-up-light.svg">ui/chevron-up-light.svg</file>
+        <file alias="chevron-down-dark.svg">ui/chevron-down-dark.svg</file>
+        <file alias="chevron-down-light.svg">ui/chevron-down-light.svg</file>
+        <file alias="check-white.svg">ui/check-white.svg</file>
+        <file alias="maximize-dark.svg">ui/maximize-dark.svg</file>
+        <file alias="maximize-light.svg">ui/maximize-light.svg</file>
+        <file alias="minimize-dark.svg">ui/minimize-dark.svg</file>
+        <file alias="minimize-light.svg">ui/minimize-light.svg</file>
+    </qresource>
+</RCC>

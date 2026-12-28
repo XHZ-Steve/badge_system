@@ -22,98 +22,110 @@ if(WIN32 AND MINGW)
     enable_language(RC)
 endif()
 
-add_executable(BadgeSystem WIN32
-    main.cpp
-    taskproto.h
-    taskproto.cpp
-    dbmanager.h
-    dbmanager.cpp
-    student.h
-    personhistory.h
-    xlsxreader.h
-    xlsxreader.cpp
-    accesscontrolimport.h
-    accesscontrolimport.cpp
-    photoimporter.h
-    photoimporter.cpp
-    rosterimporter.h
-    rosterimporter.cpp
-    rosterstaging.h
-    rosterstaging.cpp
-    badgemaker.h
-    badgemaker.cpp
-    netserver.h
-    netserver.cpp
-    netclient.h
-    netclient.cpp
-    proofuploadserver.h
-    proofuploadserver.cpp
-    mobileregistrationserver.h
-    mobileregistrationserver.cpp
-    tableheaderbehavior.h
-    tableheaderbehavior.cpp
-    tablestatusdelegate.h
-    tablestatusdelegate.cpp
-    uikit.h
-    uikit.cpp
-    commandpalette.h
-    commandpalette.cpp
-    operationlogview.h
-    operationlogview.cpp
-    mainwindow.h
-    mainwindow.cpp
-    mainwindow_history.cpp
-    mainwindow_roster.cpp
-    mainwindow_spreadsheet.cpp
-    mainwindow_database.cpp
-    mainwindow_layout.cpp
-    mainwindow_settings.cpp
-    mainwindow_personnel_ui.cpp
-    mainwindow_personnel.cpp
-    mainwindow_personnel_import.cpp
-    mainwindow_filters.cpp
-    studentfilter.h
-    studentfilter.cpp
-    mainwindow_task_ui.cpp
-    mainwindow_registration_ui.cpp
-    mainwindow_badge_ui.cpp
-    mainwindow_media.cpp
-    mainwindow_face.cpp
-    mainwindow_web_registration.cpp
-    studentdialog.h
-    studentdialog.cpp
-    studentimport.h
-    studentimport.cpp
-    studenttableutils.h
-    studenttableutils.cpp
-    tasktableutils.h
-    tasktableutils.cpp
-    badgepreviewwidgets.h
-    badgepreviewwidgets.cpp
-    badgetaglineedit.h
-    badgetaglineedit.cpp
-    combofilter.h
-    combofilter.cpp
-    printpreviewdialog.h
-    printpreviewdialog.cpp
-    registrationqr.h
-    registrationqr.cpp
-    registrationqrlink.h
-    registrationqrlink.cpp
-    registrationqrprintdialog.h
-    registrationqrprintdialog.cpp
-    third_party/qrcodegen/qrcodegen.hpp
-    third_party/qrcodegen/qrcodegen.cpp
-    roledialog.h
-    roledialog.cpp
-    networkaddresses.h
-    networkaddresses.cpp
-    resources.qrc
-    ui_icons.qrc
+set(BADGE_INCLUDE_DIRS
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/network"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/mainwindow"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/widgets"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/dialogs"
 )
 
+add_executable(BadgeSystem WIN32
+    src/main.cpp
+    src/network/taskproto.h
+    src/network/taskproto.cpp
+    src/core/dbmanager.h
+    src/core/dbmanager.cpp
+    src/core/student.h
+    src/core/personhistory.h
+    src/core/xlsxreader.h
+    src/core/xlsxreader.cpp
+    src/core/accesscontrolimport.h
+    src/core/accesscontrolimport.cpp
+    src/core/photoimporter.h
+    src/core/photoimporter.cpp
+    src/core/rosterimporter.h
+    src/core/rosterimporter.cpp
+    src/core/rosterstaging.h
+    src/core/rosterstaging.cpp
+    src/core/badgemaker.h
+    src/core/badgemaker.cpp
+    src/network/netserver.h
+    src/network/netserver.cpp
+    src/network/netclient.h
+    src/network/netclient.cpp
+    src/network/proofuploadserver.h
+    src/network/proofuploadserver.cpp
+    src/network/mobileregistrationserver.h
+    src/network/mobileregistrationserver.cpp
+    src/ui/widgets/tableheaderbehavior.h
+    src/ui/widgets/tableheaderbehavior.cpp
+    src/ui/widgets/tablestatusdelegate.h
+    src/ui/widgets/tablestatusdelegate.cpp
+    src/ui/widgets/uikit.h
+    src/ui/widgets/uikit.cpp
+    src/ui/widgets/commandpalette.h
+    src/ui/widgets/commandpalette.cpp
+    src/ui/widgets/operationlogview.h
+    src/ui/widgets/operationlogview.cpp
+    src/ui/mainwindow/mainwindow.h
+    src/ui/mainwindow/mainwindow.cpp
+    src/ui/mainwindow/mainwindow_history.cpp
+    src/ui/mainwindow/mainwindow_roster.cpp
+    src/ui/mainwindow/mainwindow_spreadsheet.cpp
+    src/ui/mainwindow/mainwindow_database.cpp
+    src/ui/mainwindow/mainwindow_layout.cpp
+    src/ui/mainwindow/mainwindow_settings.cpp
+    src/ui/mainwindow/mainwindow_personnel_ui.cpp
+    src/ui/mainwindow/mainwindow_personnel.cpp
+    src/ui/mainwindow/mainwindow_personnel_import.cpp
+    src/ui/mainwindow/mainwindow_filters.cpp
+    src/core/studentfilter.h
+    src/core/studentfilter.cpp
+    src/ui/mainwindow/mainwindow_task_ui.cpp
+    src/ui/mainwindow/mainwindow_registration_ui.cpp
+    src/ui/mainwindow/mainwindow_badge_ui.cpp
+    src/ui/mainwindow/mainwindow_media.cpp
+    src/ui/mainwindow/mainwindow_face.cpp
+    src/ui/mainwindow/mainwindow_web_registration.cpp
+    src/ui/dialogs/studentdialog.h
+    src/ui/dialogs/studentdialog.cpp
+    src/core/studentimport.h
+    src/core/studentimport.cpp
+    src/ui/widgets/studenttableutils.h
+    src/ui/widgets/studenttableutils.cpp
+    src/ui/widgets/tasktableutils.h
+    src/ui/widgets/tasktableutils.cpp
+    src/ui/widgets/badgepreviewwidgets.h
+    src/ui/widgets/badgepreviewwidgets.cpp
+    src/ui/widgets/badgetaglineedit.h
+    src/ui/widgets/badgetaglineedit.cpp
+    src/ui/widgets/combofilter.h
+    src/ui/widgets/combofilter.cpp
+    src/ui/dialogs/printpreviewdialog.h
+    src/ui/dialogs/printpreviewdialog.cpp
+    src/network/registrationqr.h
+    src/network/registrationqr.cpp
+    src/network/registrationqrlink.h
+    src/network/registrationqrlink.cpp
+    src/ui/dialogs/registrationqrprintdialog.h
+    src/ui/dialogs/registrationqrprintdialog.cpp
+    third_party/qrcodegen/qrcodegen.hpp
+    third_party/qrcodegen/qrcodegen.cpp
+    src/ui/dialogs/roledialog.h
+    src/ui/dialogs/roledialog.cpp
+    src/network/networkaddresses.h
+    src/network/networkaddresses.cpp
+    resources/resources.qrc
+    resources/ui_icons.qrc
+)
+
+target_include_directories(BadgeSystem PRIVATE ${BADGE_INCLUDE_DIRS})
+
 if(WIN32)
-    target_sources(BadgeSystem PRIVATE app_icon.rc)
+    target_sources(BadgeSystem PRIVATE resources/app_icon.rc)
 endif()
 
 set_property(TARGET BadgeSystem APPEND PROPERTY LINK_DEPENDS
@@ -150,28 +162,28 @@ include(CTest)
 if(BUILD_TESTING)
     # Compile data/utility headers without database or network implementation dependencies.
     add_library(BadgeDomainHeadersCheck OBJECT tests/domain_headers_check.cpp)
-    target_include_directories(BadgeDomainHeadersCheck PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeDomainHeadersCheck PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeDomainHeadersCheck PRIVATE Qt6::Core Qt6::Gui)
     add_executable(BadgeSystemCoreTests
         tests/core_tests.cpp
-        taskproto.h
-        taskproto.cpp
-        dbmanager.h
-        dbmanager.cpp
-        accesscontrolimport.h
-        accesscontrolimport.cpp
-        photoimporter.h
-        photoimporter.cpp
-        badgemaker.h
-        badgemaker.cpp
-        rosterimporter.h
-        rosterimporter.cpp
-        rosterstaging.h
-        rosterstaging.cpp
-        xlsxreader.h
-        xlsxreader.cpp
+        src/network/taskproto.h
+        src/network/taskproto.cpp
+        src/core/dbmanager.h
+        src/core/dbmanager.cpp
+        src/core/accesscontrolimport.h
+        src/core/accesscontrolimport.cpp
+        src/core/photoimporter.h
+        src/core/photoimporter.cpp
+        src/core/badgemaker.h
+        src/core/badgemaker.cpp
+        src/core/rosterimporter.h
+        src/core/rosterimporter.cpp
+        src/core/rosterstaging.h
+        src/core/rosterstaging.cpp
+        src/core/xlsxreader.h
+        src/core/xlsxreader.cpp
     )
-    target_include_directories(BadgeSystemCoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeSystemCoreTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_compile_definitions(BadgeSystemCoreTests PRIVATE
         BADGE_SYSTEM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgeSystemCoreTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
@@ -181,42 +193,42 @@ if(BUILD_TESTING)
     add_test(NAME BadgeSystemXlsxSamples COMMAND BadgeSystemCoreTests --xlsx-samples)
     add_executable(BadgeProofUploadTests
         tests/proof_upload_server_test.cpp
-        proofuploadserver.h
-        proofuploadserver.cpp
+        src/network/proofuploadserver.h
+        src/network/proofuploadserver.cpp
     )
-    target_include_directories(BadgeProofUploadTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeProofUploadTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeProofUploadTests PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
     add_test(NAME BadgeProofUploadTests COMMAND BadgeProofUploadTests)
     add_executable(BadgeMobileRegistrationTests
         tests/mobile_registration_server_test.cpp
-        mobileregistrationserver.h
-        mobileregistrationserver.cpp
+        src/network/mobileregistrationserver.h
+        src/network/mobileregistrationserver.cpp
     )
-    target_include_directories(BadgeMobileRegistrationTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeMobileRegistrationTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeMobileRegistrationTests PRIVATE Qt6::Core Qt6::Network)
     add_test(NAME BadgeMobileRegistrationTests COMMAND BadgeMobileRegistrationTests)
     add_executable(BadgeTableHeaderTests
         tests/table_header_behavior_test.cpp
-        tableheaderbehavior.h
-        tableheaderbehavior.cpp
+        src/ui/widgets/tableheaderbehavior.h
+        src/ui/widgets/tableheaderbehavior.cpp
     )
-    target_include_directories(BadgeTableHeaderTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeTableHeaderTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeTableHeaderTests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     add_test(NAME BadgeTableHeaderTests COMMAND BadgeTableHeaderTests)
     set_tests_properties(BadgeTableHeaderTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgePrintPreviewTests
         tests/print_preview_dialog_test.cpp
-        printpreviewdialog.h
-        printpreviewdialog.cpp
-        uikit.h
-        uikit.cpp
-        tableheaderbehavior.h
-        tableheaderbehavior.cpp
-        tablestatusdelegate.h
-        tablestatusdelegate.cpp
-        ui_icons.qrc
+        src/ui/dialogs/printpreviewdialog.h
+        src/ui/dialogs/printpreviewdialog.cpp
+        src/ui/widgets/uikit.h
+        src/ui/widgets/uikit.cpp
+        src/ui/widgets/tableheaderbehavior.h
+        src/ui/widgets/tableheaderbehavior.cpp
+        src/ui/widgets/tablestatusdelegate.h
+        src/ui/widgets/tablestatusdelegate.cpp
+        resources/ui_icons.qrc
     )
-    target_include_directories(BadgePrintPreviewTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgePrintPreviewTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgePrintPreviewTests PRIVATE Qt6::Widgets Qt6::PrintSupport)
     if(WIN32)
         target_link_libraries(BadgePrintPreviewTests PRIVATE dwmapi)
@@ -225,28 +237,28 @@ if(BUILD_TESTING)
     set_tests_properties(BadgePrintPreviewTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeFilterWidgetsTests
         tests/badge_filter_widgets_test.cpp
-        badgetaglineedit.h
-        badgetaglineedit.cpp
-        combofilter.h
-        combofilter.cpp
+        src/ui/widgets/badgetaglineedit.h
+        src/ui/widgets/badgetaglineedit.cpp
+        src/ui/widgets/combofilter.h
+        src/ui/widgets/combofilter.cpp
     )
-    target_include_directories(BadgeFilterWidgetsTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeFilterWidgetsTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeFilterWidgetsTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeFilterWidgetsTests COMMAND BadgeFilterWidgetsTests)
     set_tests_properties(BadgeFilterWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgePreviewWidgetsTests
         tests/badge_preview_widgets_test.cpp
-        badgepreviewwidgets.h
-        badgepreviewwidgets.cpp
-        uikit.h
-        uikit.cpp
-        tableheaderbehavior.h
-        tableheaderbehavior.cpp
-        tablestatusdelegate.h
-        tablestatusdelegate.cpp
-        ui_icons.qrc
+        src/ui/widgets/badgepreviewwidgets.h
+        src/ui/widgets/badgepreviewwidgets.cpp
+        src/ui/widgets/uikit.h
+        src/ui/widgets/uikit.cpp
+        src/ui/widgets/tableheaderbehavior.h
+        src/ui/widgets/tableheaderbehavior.cpp
+        src/ui/widgets/tablestatusdelegate.h
+        src/ui/widgets/tablestatusdelegate.cpp
+        resources/ui_icons.qrc
     )
-    target_include_directories(BadgePreviewWidgetsTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgePreviewWidgetsTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgePreviewWidgetsTests PRIVATE Qt6::Widgets)
     if(WIN32)
         target_link_libraries(BadgePreviewWidgetsTests PRIVATE dwmapi)
@@ -255,48 +267,48 @@ if(BUILD_TESTING)
     set_tests_properties(BadgePreviewWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentImportTests
         tests/student_import_test.cpp
-        dbmanager.h
-        dbmanager.cpp
-        taskproto.h
-        taskproto.cpp
-        studentimport.h
-        studentimport.cpp
-        xlsxreader.h
-        xlsxreader.cpp
+        src/core/dbmanager.h
+        src/core/dbmanager.cpp
+        src/network/taskproto.h
+        src/network/taskproto.cpp
+        src/core/studentimport.h
+        src/core/studentimport.cpp
+        src/core/xlsxreader.h
+        src/core/xlsxreader.cpp
     )
-    target_include_directories(BadgeStudentImportTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeStudentImportTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeStudentImportTests PRIVATE Qt6::Core Qt6::Sql ZLIB::ZLIB)
     add_test(NAME BadgeStudentImportTests COMMAND BadgeStudentImportTests)
     add_executable(BadgeStudentTableTests
         tests/student_table_utils_test.cpp
-        studenttableutils.h
-        studenttableutils.cpp
+        src/ui/widgets/studenttableutils.h
+        src/ui/widgets/studenttableutils.cpp
     )
-    target_include_directories(BadgeStudentTableTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeStudentTableTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeStudentTableTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeStudentTableTests COMMAND BadgeStudentTableTests)
     set_tests_properties(BadgeStudentTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentDialogTests
         tests/student_dialog_test.cpp
-        studentdialog.h
-        studentdialog.cpp
-        combofilter.h
-        combofilter.cpp
-        badgetaglineedit.h
-        badgetaglineedit.cpp
-        dbmanager.h
-        dbmanager.cpp
-        taskproto.h
-        taskproto.cpp
-        uikit.h
-        uikit.cpp
-        tableheaderbehavior.h
-        tableheaderbehavior.cpp
-        tablestatusdelegate.h
-        tablestatusdelegate.cpp
-        ui_icons.qrc
+        src/ui/dialogs/studentdialog.h
+        src/ui/dialogs/studentdialog.cpp
+        src/ui/widgets/combofilter.h
+        src/ui/widgets/combofilter.cpp
+        src/ui/widgets/badgetaglineedit.h
+        src/ui/widgets/badgetaglineedit.cpp
+        src/core/dbmanager.h
+        src/core/dbmanager.cpp
+        src/network/taskproto.h
+        src/network/taskproto.cpp
+        src/ui/widgets/uikit.h
+        src/ui/widgets/uikit.cpp
+        src/ui/widgets/tableheaderbehavior.h
+        src/ui/widgets/tableheaderbehavior.cpp
+        src/ui/widgets/tablestatusdelegate.h
+        src/ui/widgets/tablestatusdelegate.cpp
+        resources/ui_icons.qrc
     )
-    target_include_directories(BadgeStudentDialogTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeStudentDialogTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeStudentDialogTests PRIVATE Qt6::Widgets Qt6::Sql)
     if(WIN32)
         target_link_libraries(BadgeStudentDialogTests PRIVATE dwmapi)
@@ -305,33 +317,33 @@ if(BUILD_TESTING)
     set_tests_properties(BadgeStudentDialogTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 15)
     add_executable(BadgeTaskTableTests
         tests/task_table_utils_test.cpp
-        tasktableutils.h
-        tasktableutils.cpp
+        src/ui/widgets/tasktableutils.h
+        src/ui/widgets/tasktableutils.cpp
     )
-    target_include_directories(BadgeTaskTableTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeTaskTableTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeTaskTableTests PRIVATE Qt6::Widgets)
     add_test(NAME BadgeTaskTableTests COMMAND BadgeTaskTableTests)
     set_tests_properties(BadgeTaskTableTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentFilterTests
         tests/student_filter_test.cpp
-        studentfilter.h
-        studentfilter.cpp
+        src/core/studentfilter.h
+        src/core/studentfilter.cpp
     )
-    target_include_directories(BadgeStudentFilterTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeStudentFilterTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeStudentFilterTests PRIVATE Qt6::Core)
     add_test(NAME BadgeStudentFilterTests COMMAND BadgeStudentFilterTests)
     add_executable(BadgeNetworkDiscoveryConfirmTests
         tests/network_discovery_confirm_test.cpp
-        netserver.h
-        netserver.cpp
-        netclient.h
-        netclient.cpp
-        taskproto.h
-        taskproto.cpp
-        networkaddresses.h
-        networkaddresses.cpp
+        src/network/netserver.h
+        src/network/netserver.cpp
+        src/network/netclient.h
+        src/network/netclient.cpp
+        src/network/taskproto.h
+        src/network/taskproto.cpp
+        src/network/networkaddresses.h
+        src/network/networkaddresses.cpp
     )
-    target_include_directories(BadgeNetworkDiscoveryConfirmTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(BadgeNetworkDiscoveryConfirmTests PRIVATE ${BADGE_INCLUDE_DIRS})
     target_link_libraries(BadgeNetworkDiscoveryConfirmTests PRIVATE Qt6::Core Qt6::Network)
     add_test(NAME BadgeNetworkDiscoveryConfirmTests COMMAND BadgeNetworkDiscoveryConfirmTests)
     set_tests_properties(BadgeNetworkDiscoveryConfirmTests PROPERTIES TIMEOUT 20)

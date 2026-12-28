@@ -27,6 +27,26 @@
   - 提供原生 Android 局域网直连应用（`android-proof-uploader/`），支持局域网自动发现、实时人脸识别、前后置镜头镜像切换与证明拍照提交。
   - 同时保留局域网 HTTPS 网页登记入口（详见下文）。
 
+## 项目目录结构
+
+```text
+badge_system/
+├── src/
+│   ├── main.cpp              # 程序入口
+│   ├── core/                 # 领域模型、数据库、导入导出、筛选与胸卡渲染
+│   ├── network/              # 局域网通信、自动发现、任务协议与二维码链路
+│   └── ui/
+│       ├── mainwindow/       # 主窗口与各工作区页面
+│       ├── widgets/          # 通用控件、表格委托、命令面板、操作日志与 UiKit
+│       └── dialogs/          # 弹窗（人员编辑、打印预览、角色选择、二维码打印）
+├── resources/                # 图标、SVG、背景模板、网页登记页与 .qrc/.rc
+├── tests/                    # CTest 单元测试与集成测试
+├── tools/                    # 人脸组件配置、图标生成与 Windows 打包脚本
+├── docs/                     # 使用与安装文档
+├── android-proof-uploader/   # 原生 Android 移动端登记应用
+└── third_party/              # 第三方依赖（qrcodegen）
+```
+
 ## 局域网网页登记
 
 管理端开启监听后，在「打印任务」页复制登记地址，端口为 TCP `17894`。手机与管理端需在同一局域网，管理端须先安装人脸组件并完成照片索引，见 [人脸登记安装说明](docs/face-registration.md)。
