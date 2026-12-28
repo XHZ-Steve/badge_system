@@ -54,6 +54,12 @@ add_executable(BadgeSystem WIN32
     tableheaderbehavior.cpp
     tablestatusdelegate.h
     tablestatusdelegate.cpp
+    uikit.h
+    uikit.cpp
+    commandpalette.h
+    commandpalette.cpp
+    operationlogview.h
+    operationlogview.cpp
     mainwindow.h
     mainwindow.cpp
     mainwindow_history.cpp
@@ -103,6 +109,7 @@ add_executable(BadgeSystem WIN32
     networkaddresses.h
     networkaddresses.cpp
     resources.qrc
+    ui_icons.qrc
 )
 
 if(WIN32)
@@ -201,9 +208,19 @@ if(BUILD_TESTING)
         tests/print_preview_dialog_test.cpp
         printpreviewdialog.h
         printpreviewdialog.cpp
+        uikit.h
+        uikit.cpp
+        tableheaderbehavior.h
+        tableheaderbehavior.cpp
+        tablestatusdelegate.h
+        tablestatusdelegate.cpp
+        ui_icons.qrc
     )
     target_include_directories(BadgePrintPreviewTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgePrintPreviewTests PRIVATE Qt6::Widgets Qt6::PrintSupport)
+    if(WIN32)
+        target_link_libraries(BadgePrintPreviewTests PRIVATE dwmapi)
+    endif()
     add_test(NAME BadgePrintPreviewTests COMMAND BadgePrintPreviewTests)
     set_tests_properties(BadgePrintPreviewTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeFilterWidgetsTests
@@ -221,9 +238,19 @@ if(BUILD_TESTING)
         tests/badge_preview_widgets_test.cpp
         badgepreviewwidgets.h
         badgepreviewwidgets.cpp
+        uikit.h
+        uikit.cpp
+        tableheaderbehavior.h
+        tableheaderbehavior.cpp
+        tablestatusdelegate.h
+        tablestatusdelegate.cpp
+        ui_icons.qrc
     )
     target_include_directories(BadgePreviewWidgetsTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgePreviewWidgetsTests PRIVATE Qt6::Widgets)
+    if(WIN32)
+        target_link_libraries(BadgePreviewWidgetsTests PRIVATE dwmapi)
+    endif()
     add_test(NAME BadgePreviewWidgetsTests COMMAND BadgePreviewWidgetsTests)
     set_tests_properties(BadgePreviewWidgetsTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     add_executable(BadgeStudentImportTests
@@ -261,9 +288,19 @@ if(BUILD_TESTING)
         dbmanager.cpp
         taskproto.h
         taskproto.cpp
+        uikit.h
+        uikit.cpp
+        tableheaderbehavior.h
+        tableheaderbehavior.cpp
+        tablestatusdelegate.h
+        tablestatusdelegate.cpp
+        ui_icons.qrc
     )
     target_include_directories(BadgeStudentDialogTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgeStudentDialogTests PRIVATE Qt6::Widgets Qt6::Sql)
+    if(WIN32)
+        target_link_libraries(BadgeStudentDialogTests PRIVATE dwmapi)
+    endif()
     add_test(NAME BadgeStudentDialogTests COMMAND BadgeStudentDialogTests)
     set_tests_properties(BadgeStudentDialogTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 15)
     add_executable(BadgeTaskTableTests
@@ -283,6 +320,21 @@ if(BUILD_TESTING)
     target_include_directories(BadgeStudentFilterTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(BadgeStudentFilterTests PRIVATE Qt6::Core)
     add_test(NAME BadgeStudentFilterTests COMMAND BadgeStudentFilterTests)
+    add_executable(BadgeNetworkDiscoveryConfirmTests
+        tests/network_discovery_confirm_test.cpp
+        netserver.h
+        netserver.cpp
+        netclient.h
+        netclient.cpp
+        taskproto.h
+        taskproto.cpp
+        networkaddresses.h
+        networkaddresses.cpp
+    )
+    target_include_directories(BadgeNetworkDiscoveryConfirmTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(BadgeNetworkDiscoveryConfirmTests PRIVATE Qt6::Core Qt6::Network)
+    add_test(NAME BadgeNetworkDiscoveryConfirmTests COMMAND BadgeNetworkDiscoveryConfirmTests)
+    set_tests_properties(BadgeNetworkDiscoveryConfirmTests PROPERTIES TIMEOUT 20)
     add_test(NAME BadgeSystemRoleStartupManagement COMMAND BadgeSystem)
     set_tests_properties(BadgeSystemRoleStartupManagement PROPERTIES
         ENVIRONMENT "BADGE_UI_PREVIEW_PATH=${CMAKE_BINARY_DIR}/ui-tests/role-management.png;BADGE_UI_PREVIEW_ROLE=management;BADGE_UI_PREVIEW_THEME=dark;BADGE_UI_ROLE_TEST=1")

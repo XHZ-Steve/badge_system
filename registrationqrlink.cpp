@@ -1,5 +1,6 @@
 #include "registrationqrlink.h"
 #include "registrationqrprintdialog.h"
+#include "uikit.h"
 
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -29,8 +30,7 @@ RegistrationQrLink::RegistrationQrLink(QWidget *parent)
     m_popup->setAttribute(Qt::WA_ShowWithoutActivating);
     m_popup->setAutoFillBackground(true);
     m_popup->setFrameShape(QFrame::StyledPanel);
-    m_popup->setStyleSheet(QStringLiteral(
-        "QFrame#registrationQrPopup { background-color: palette(window); border: 1px solid palette(mid); }"));
+    UiKit::setRole(m_popup, QStringLiteral("card"));
     auto *content = new QVBoxLayout(m_popup);
     content->setContentsMargins(12, 12, 12, 12);
     content->setSpacing(8);
@@ -42,6 +42,7 @@ RegistrationQrLink::RegistrationQrLink(QWidget *parent)
     content->addWidget(m_address);
     auto *actions = new QHBoxLayout;
     auto *printButton = new QPushButton(QStringLiteral("打印二维码"));
+    UiKit::setButtonVariant(printButton, QStringLiteral("primary"));
     auto *exportButton = new QPushButton(QStringLiteral("导出 PNG"));
     actions->addWidget(printButton, 1);
     actions->addWidget(exportButton, 1);
@@ -96,7 +97,7 @@ void RegistrationQrLink::setRegistrationLinks(const QString &prefix, const QList
     }
     setText(prefix.toHtmlEscaped() + (links.isEmpty() ? QString() : QStringLiteral("　") + links.join(QStringLiteral("　")))
             + suffix.toHtmlEscaped());
-    setAccessibleDescription(m_urls.isEmpty() ? QString() : QStringLiteral("打开右键菜单可打印或导出登记二维码"));
+    setAccessibleDescription(m_urls.isEmpty() ? QString() : QStringLiteral("右键打印或导出二维码"));
 }
 
 bool RegistrationQrLink::eventFilter(QObject *watched, QEvent *event)

@@ -1,7 +1,6 @@
 #include "mainwindow.h"
 #include "combofilter.h"
-#include "tableheaderbehavior.h"
-#include "tablestatusdelegate.h"
+#include "uikit.h"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -23,9 +22,13 @@ void MainWindow::buildPersonnelPage()
     {
         auto *w = new QWidget;
         auto *root = new QVBoxLayout(w);
+        root->setContentsMargins(8, 8, 8, 8);
+        root->setSpacing(6);
 
         // 顶部筛选 + 操作
         auto *top = new QHBoxLayout;
+        top->setContentsMargins(0, 0, 0, 0);
+        top->setSpacing(6);
         top->addWidget(new QLabel(QStringLiteral("专业部:")));
         m_deptCombo = new QComboBox;
         m_deptCombo->setMinimumWidth(160);
@@ -52,16 +55,16 @@ void MainWindow::buildPersonnelPage()
 
         top->addWidget(new QLabel(QStringLiteral("搜索:")));
         m_searchEdit = new QLineEdit;
-        m_searchEdit->setPlaceholderText(QStringLiteral("姓名/班级/专业部关键字(空格分隔多词)"));
+        m_searchEdit->setPlaceholderText(QStringLiteral("搜索姓名、班级、专业部…"));
         top->addWidget(m_searchEdit, 1); // 搜索框拉长占据弹性空间
 
         // 顶部按钮: 保留常用四个靠右排版, 其余功能折叠进"更多"菜单
         m_addBtn = new QPushButton(QStringLiteral("添加"));
         m_editBtn = new QPushButton(QStringLiteral("编辑"));
         m_delBtn = new QPushButton(QStringLiteral("删除勾选"));
-        m_makeBadgeBtn = new QPushButton(QStringLiteral("制作胸卡 →"));
+        m_makeBadgeBtn = new QPushButton(QStringLiteral("制作胸卡"));
         m_makeBadgeBtn->setToolTip(QStringLiteral("将勾选的学生发送到「胸卡制作」页并自动勾选, 便于直接预览/导出/打印"));
-        m_makeBadgeBtn->setStyleSheet(QStringLiteral("font-weight:bold;color:#fff;background:#2f7cd6;padding:4px 12px;border-radius:3px;"));
+        UiKit::setButtonVariant(m_makeBadgeBtn, QStringLiteral("primary"));
         top->addWidget(m_addBtn);
         top->addWidget(m_editBtn);
         top->addWidget(m_delBtn);
@@ -71,7 +74,6 @@ void MainWindow::buildPersonnelPage()
 
         // 表格
         m_table = new QTableWidget(0, 8);
-        preserveTableStatusOnSelection(m_table);
         m_table->setHorizontalHeaderLabels({
             QStringLiteral("勾选"),
             QStringLiteral("届数"),
@@ -82,26 +84,27 @@ void MainWindow::buildPersonnelPage()
             QStringLiteral("走读/住宿"),
             QStringLiteral("照片路径")
         });
-        m_table->verticalHeader()->setVisible(false);
         // 单元格级选择: 支持单独选中某个值, 配合右键/滑动批量操作
         m_table->setSelectionBehavior(QAbstractItemView::SelectItems);
         m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_table->setContextMenuPolicy(Qt::CustomContextMenu);
-        auto *personHeader = m_table->horizontalHeader();
-        personHeader->setSectionResizeMode(QHeaderView::Interactive);
-        personHeader->setMinimumSectionSize(40);
-        personHeader->setStretchLastSection(true);
-        const int personWidths[] = {48, 72, 160, 150, 110, 70, 100, 320};
-        for (int column = 0; column < m_table->columnCount(); ++column)
-            m_table->setColumnWidth(column, personWidths[column]);
+        const QVector<UiKit::ColumnSpec> personSpecs = {
+            {0, 38, 0, 38},
+            {1, 56, 6},
+            {2, 110, 16},
+            {3, 110, 16},
+            {4, 78, 11},
+            {5, 50, 6},
+            {6, 76, 9},
+            {7, 160, 36},
+        };
+        UiKit::configureTable(m_table, personSpecs, true);
         // 启用表头点击排序; 勾选列(第0列)不参与排序
         m_table->setSortingEnabled(true);
         m_table->horizontalHeader()->setSectionsClickable(true);
         m_table->horizontalHeader()->setSortIndicatorShown(true);
         m_table->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
         m_table->sortItems(1, Qt::AscendingOrder);
-        enableCheckableHeaderToggle(m_table);
         m_table->horizontalHeaderItem(7)->setToolTip(
             QStringLiteral("悬停预览；Ctrl+滚轮调整大小；Ctrl+单击在资源管理器中定位"));
         m_table->installEventFilter(this);
@@ -116,8 +119,7 @@ void MainWindow::buildPersonnelPage()
         m_photoHoverPreview->setAttribute(Qt::WA_TransparentForMouseEvents);
         m_photoHoverPreview->setAlignment(Qt::AlignCenter);
         m_photoHoverPreview->setContentsMargins(7, 7, 7, 7);
-        m_photoHoverPreview->setStyleSheet(QStringLiteral(
-            "QLabel{background:#202124;border:1px solid #6b7280;border-radius:6px;}"));
+        UiKit::setRole(m_photoHoverPreview, QStringLiteral("card"));
         m_photoHoverPreview->hide();
         m_photoHoverCache.setMaxCost(64 * 1024); // 以 KiB 计，限制在约 64 MiB。
         m_photoHoverLoadTimer.setSingleShot(true);

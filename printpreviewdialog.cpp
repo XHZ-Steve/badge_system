@@ -2,6 +2,7 @@
 #include "appsettingsfile.h"
 #include "badgecardsize.h"
 #include "badgeprintgeometry.h"
+#include "uikit.h"
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -147,7 +148,7 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
           m_settingsPath(settingsPath.isEmpty() ? AppSettingsFile::path() : settingsPath),
           m_images(images), m_names(names)
     {
-        setWindowTitle(QStringLiteral("打印预览 - A4 纸模拟"));
+        setWindowTitle(QStringLiteral("打印预览"));
         setMinimumSize(720, 660);
 
         auto *layout = new QVBoxLayout(this);
@@ -172,11 +173,11 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         // 学生导航
         auto *navBox = new QGroupBox(QStringLiteral("学生导航"));
         auto *navLay = new QHBoxLayout(navBox);
-        auto *prevBtn = new QPushButton(QStringLiteral("<< 上一个"));
+        auto *prevBtn = new QPushButton(QStringLiteral("上一个"));
         m_nameLabel = new QLabel;
         m_nameLabel->setAlignment(Qt::AlignCenter);
-        m_nameLabel->setStyleSheet(QStringLiteral("font-weight:bold;font-size:14px;"));
-        auto *nextBtn = new QPushButton(QStringLiteral("下一个 >>"));
+        UiKit::setRole(m_nameLabel, QStringLiteral("sectionTitle"));
+        auto *nextBtn = new QPushButton(QStringLiteral("下一个"));
         navLay->addWidget(prevBtn);
         navLay->addWidget(m_nameLabel, 1);
         navLay->addWidget(nextBtn);
@@ -226,15 +227,13 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
         // 提示
         auto *tip = new QLabel;
         tip->setWordWrap(true);
-        tip->setStyleSheet(QStringLiteral("color:#666;font-size:11px;"));
+        UiKit::setTone(tip, QStringLiteral("warn"));
         panel->addWidget(tip);
 
         panel->addStretch();
 
         // 底部按钮
-        auto *btnRow = new QHBoxLayout;
-        auto *printBtn = new QPushButton(QStringLiteral("  打  印  "));
-        printBtn->setStyleSheet(QStringLiteral("font-size:14px;font-weight:bold;padding:6px 24px;"));
+        auto *printBtn = new QPushButton(QStringLiteral("打印"));
         auto *closeBtn = new QPushButton(QStringLiteral("关闭"));
         const auto updateFit = [this, tip, printBtn] {
             const bool hasPrinter = !m_printerCombo->currentData().isValid();
@@ -248,12 +247,10 @@ PrintPreviewDialog::PrintPreviewDialog(const QVector<QImage> &images, const QStr
                         : QString());
             tip->setVisible(!tip->text().isEmpty());
         };
-        btnRow->addStretch();
-        btnRow->addWidget(printBtn);
-        btnRow->addWidget(closeBtn);
-        panel->addLayout(btnRow);
+        panel->addWidget(UiKit::makeDialogFooter(printBtn, closeBtn));
 
         root->addLayout(panel);
+        UiKit::polishDialog(this);
 
         // --- 连接 ---
         connect(prevBtn, &QPushButton::clicked, this, [this]{ showCard(m_curIdx - 1); });

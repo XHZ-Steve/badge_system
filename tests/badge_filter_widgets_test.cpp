@@ -47,5 +47,14 @@ int main(int argc, char **argv)
         std::cerr << "FAILED: typed combo search\n";
         return 1;
     }
+    // Verify English and Chinese comma splitting in BadgeTagLineEdit.
+    edit->clearTags(false);
+    edit->setText(QStringLiteral("张三,李四，王五"));
+    emit edit->textEdited(edit->text());
+    if (edit->tags() != QStringList{QStringLiteral("张三"), QStringLiteral("李四")}
+        || edit->text() != QStringLiteral("王五")) {
+        std::cerr << "FAILED: comma tag splitting (ASCII and Chinese)\n";
+        return 1;
+    }
     return 0;
 }

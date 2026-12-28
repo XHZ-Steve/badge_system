@@ -11,6 +11,8 @@ Testing/
 *.autosave
 
 # Compiled binaries and archives
+dist/
+deploy/
 *.exe
 *.dll
 *.lib
@@ -44,6 +46,8 @@ resources/花名册/
 resources/人员信息文件示例.xlsx
 
 # Generated previews, exports and test artifacts
+tmp/
+docs/presentation/
 ui-test-screenshots/
 ui-tests/
 *.log

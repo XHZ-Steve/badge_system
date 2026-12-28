@@ -1,7 +1,7 @@
 #include "mainwindow.h"
 #include "combofilter.h"
-#include "tableheaderbehavior.h"
-#include "tablestatusdelegate.h"
+#include "networkaddresses.h"
+#include "uikit.h"
 
 #include <QAbstractItemView>
 #include <QButtonGroup>
@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -26,42 +27,159 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+namespace {
+
+class DiscoveryProbeOnClickFilter final : public QObject
+{
+public:
+    DiscoveryProbeOnClickFilter(QWidget *target, std::function<void()> onProbe)
+        : QObject(target), m_onProbe(std::move(onProbe))
+    {
+        if (target) target->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress) {
+            if (m_onProbe) m_onProbe();
+        }
+        return false;
+    }
+
+private:
+    std::function<void()> m_onProbe;
+};
+
+class RegistrationResponsiveFilter final : public QObject
+{
+public:
+    struct Refs {
+        QWidget *page = nullptr;
+        QVBoxLayout *root = nullptr;
+        QWidget *contentWrap = nullptr;
+        QGroupBox *formGrp = nullptr;
+        QFormLayout *form = nullptr;
+        QPushButton *faceButton = nullptr;
+        QPushButton *submitButton = nullptr;
+        QPushButton *clearFilterButton = nullptr;
+        QPushButton *fullscreenButton = nullptr;
+        QList<QWidget *> fields;
+        std::function<void()> onRelayout;
+    };
+
+    explicit RegistrationResponsiveFilter(Refs refs)
+        : QObject(refs.page), m_refs(std::move(refs))
+    {
+        if (m_refs.page)
+            m_refs.page->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_refs.page
+            && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+            applyLayout();
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    void applyLayout()
+    {
+        if (!m_refs.page || !m_refs.contentWrap) return;
+        const int w = m_refs.page->width();
+        const int h = m_refs.page->height();
+        if (w <= 0 || h <= 0) return;
+
+        // 将缩放量化为离散档位，避免拖动窗口边缘时每个像素都触发整页重排与重绘闪烁
+        const double scale = qBound(0.88, qMin(w / 1200.0, h / 760.0), 1.32);
+        const int tier = qRound(scale * 12.0);
+        if (tier == m_lastTier) return;
+        m_lastTier = tier;
+
+        m_refs.page->setUpdatesEnabled(false);
+        const double s = tier / 12.0;
+        const int marginH = qRound(20 * s);
+        const int marginV = qRound(14 * s);
+        if (m_refs.root) {
+            m_refs.root->setContentsMargins(marginH, marginV, marginH, marginV);
+            m_refs.root->setSpacing(qRound(10 * s));
+        }
+
+        const int fieldH = qRound(34 * s);
+        for (QWidget *field : std::as_const(m_refs.fields)) {
+            if (field && field->minimumHeight() != fieldH)
+                field->setMinimumHeight(fieldH);
+        }
+
+        if (m_refs.faceButton) {
+            const int fh = qRound(52 * s);
+            if (m_refs.faceButton->minimumHeight() != fh)
+                m_refs.faceButton->setMinimumHeight(fh);
+            QFont f = m_refs.faceButton->font();
+            const int px = qRound(16 * s);
+            if (f.pixelSize() != px || !f.bold()) {
+                f.setPixelSize(px);
+                f.setBold(true);
+                m_refs.faceButton->setFont(f);
+            }
+        }
+        if (m_refs.submitButton) {
+            m_refs.submitButton->setMinimumHeight(qRound(38 * s));
+            m_refs.submitButton->setMinimumWidth(qRound(132 * s));
+        }
+        if (m_refs.clearFilterButton) {
+            m_refs.clearFilterButton->setMinimumHeight(qRound(28 * s));
+        }
+        if (m_refs.form) {
+            const int fm = qRound(20 * s);
+            m_refs.form->setContentsMargins(fm, qRound(16 * s), fm, fm);
+            m_refs.form->setHorizontalSpacing(qRound(14 * s));
+            m_refs.form->setVerticalSpacing(qRound(10 * s));
+        }
+        if (m_refs.onRelayout)
+            m_refs.onRelayout();
+        m_refs.page->setUpdatesEnabled(true);
+    }
+
+    int m_lastTier = -1;
+    Refs m_refs;
+};
+
+} // namespace
+
 void MainWindow::buildRegistrationPage()
 {
     // ======================= TAB4 登记 (从机) =======================
     {
         m_regPage = new QWidget;
         auto *root = new QVBoxLayout(m_regPage);
-        root->setContentsMargins(28, 22, 28, 22);
-        root->setSpacing(14);
+        root->setContentsMargins(20, 16, 20, 16);
+        root->setSpacing(10);
 
         auto *pageHeading = new QHBoxLayout;
-        auto *headingText = new QVBoxLayout;
-        headingText->setSpacing(2);
-        auto *title = new QLabel(QStringLiteral("访客登记"));
+        auto *title = new QLabel(QStringLiteral("信息登记"));
         title->setObjectName(QStringLiteral("registrationTitle"));
-        title->setStyleSheet(QStringLiteral("font-size:24px;font-weight:700;"));
-        auto *subtitle = new QLabel(QStringLiteral("请按顺序填写信息，橙色表示待填写，绿色表示已完成"));
-        subtitle->setObjectName(QStringLiteral("registrationSubtitle"));
-        subtitle->setStyleSheet(QStringLiteral("color:#888;font-size:12px;"));
-        headingText->addWidget(title);
-        headingText->addWidget(subtitle);
-        pageHeading->addLayout(headingText);
+        UiKit::setRole(title, QStringLiteral("title"));
+        pageHeading->addWidget(title);
         pageHeading->addStretch(1);
-        m_regFullscreenBtn = new QPushButton(QStringLiteral("全屏登记  F11"));
-        m_regFullscreenBtn->setToolTip(QStringLiteral("按 F11 进入全屏，按 Esc 退出"));
-        m_regFullscreenBtn->setMinimumHeight(38);
-        pageHeading->addWidget(m_regFullscreenBtn, 0, Qt::AlignTop);
+        auto *fsBtn = new UiKit::ProximityIconButton(m_regPage, m_regPage);
+        fsBtn->setObjectName(QStringLiteral("registrationFullscreenButton"));
+        m_regFullscreenBtn = fsBtn;
+        if (qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_FULLSCREEN_HOVER"))
+            fsBtn->setForceVisible(true);
+        updateRegistrationFullscreenButton();
+        pageHeading->addWidget(m_regFullscreenBtn, 0, Qt::AlignVCenter);
         root->addLayout(pageHeading);
 
         m_regSuccessBanner = new QLabel;
         m_regSuccessBanner->setObjectName(QStringLiteral("registrationSuccessBanner"));
         m_regSuccessBanner->setAlignment(Qt::AlignCenter);
         m_regSuccessBanner->setWordWrap(true);
-        m_regSuccessBanner->setMinimumHeight(68);
-        m_regSuccessBanner->setStyleSheet(QStringLiteral(
-            "QLabel{background:#1f7a46;color:white;border:1px solid #35a467;"
-            "border-radius:10px;padding:10px 18px;font-size:17px;font-weight:700;}"));
+        m_regSuccessBanner->setMinimumHeight(44);
+        UiKit::setRole(m_regSuccessBanner, QStringLiteral("bannerOk"));
         m_regSuccessBanner->hide();
         root->addWidget(m_regSuccessBanner);
 
@@ -71,14 +189,30 @@ void MainWindow::buildRegistrationPage()
         connectionHostLayout->setContentsMargins(0, 0, 0, 0);
         m_regConnectionGroup = new QGroupBox(QStringLiteral("连接管理端后开始登记"));
         auto *connL = new QHBoxLayout(m_regConnectionGroup);
-        connL->setContentsMargins(14, 12, 14, 12);
-        connL->setSpacing(10);
+        connL->setContentsMargins(12, 10, 12, 10);
+        connL->setSpacing(8);
         connL->addWidget(new QLabel(QStringLiteral("管理端地址")));
-        m_masterIpEdit = new QLineEdit(m_slaveHost);
-        m_masterIpEdit->setPlaceholderText(QStringLiteral("192.168.1.100:17777"));
-        m_masterIpEdit->setMinimumWidth(250);
-        m_masterIpEdit->setMinimumHeight(40);
-        connL->addWidget(m_masterIpEdit);
+        m_masterIpCombo = new QComboBox;
+        m_masterIpCombo->setEditable(true);
+        m_masterIpCombo->setInsertPolicy(QComboBox::NoInsert);
+        m_masterIpCombo->setMinimumWidth(260);
+        m_masterIpCombo->setMinimumHeight(34);
+        m_masterIpCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_masterIpCombo->lineEdit()->setPlaceholderText(QStringLiteral("自动嗅探管理端，或输入 IP:端口"));
+        m_masterIpCombo->setEditText(m_slaveHost);
+        connL->addWidget(m_masterIpCombo);
+        new DiscoveryProbeOnClickFilter(m_masterIpCombo, [this] {
+            if (m_masterDiscovery) m_masterDiscovery->probeNow();
+        });
+        connect(m_masterIpCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+            const QString endpoint = m_masterIpCombo->itemData(idx).toString().trimmed();
+            if (endpoint.isEmpty()) return;
+            m_masterIpCombo->setEditText(endpoint);
+            QString host;
+            int port = m_slavePort;
+            if (parseRegistrationEndpoint(endpoint, host, port) && m_connectionPortLabel)
+                m_connectionPortLabel->setText(QStringLiteral("端口: %1").arg(port));
+        });
         m_connectionPortLabel = new QLabel(QStringLiteral("端口: %1").arg(m_slavePort));
         m_connectionPortLabel->setToolTip(QStringLiteral("可在“设置 → 网络设置”中修改"));
         connL->addWidget(m_connectionPortLabel);
@@ -93,70 +227,79 @@ void MainWindow::buildRegistrationPage()
         connectionHostLayout->addWidget(m_regConnectionGroup);
         root->addWidget(m_regConnectionHost);
 
+        // --- 独立大按钮：人脸识别（位于登记表单外部） ---
+        auto *contentWrap = new QWidget;
+        contentWrap->setMinimumWidth(520);
+        contentWrap->setMaximumWidth(1080);
+        contentWrap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        auto *contentCol = new QVBoxLayout(contentWrap);
+        contentCol->setContentsMargins(0, 0, 0, 0);
+        contentCol->setSpacing(12);
+
+        auto *faceButton = new QPushButton(QStringLiteral("人脸识别"));
+        faceButton->setObjectName(QStringLiteral("registrationFaceButton"));
+        faceButton->setMinimumHeight(52);
+        faceButton->setCursor(Qt::PointingHandCursor);
+        faceButton->setToolTip(QStringLiteral("拍摄正脸，从管理端人员照片中查找档案"));
+        faceButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        UiKit::setButtonVariant(faceButton, QStringLiteral("face"));
+        connect(faceButton, &QPushButton::clicked, this, &MainWindow::registerByFace);
+        contentCol->addWidget(faceButton);
+
         // --- 登记表单 ---
         auto *formGrp = new QGroupBox(QStringLiteral("登记信息"));
         formGrp->setObjectName(QStringLiteral("registrationFormCard"));
-        formGrp->setMaximumWidth(1180);
         formGrp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         auto *form = new QFormLayout(formGrp);
-        form->setContentsMargins(30, 26, 30, 28);
-        form->setHorizontalSpacing(18);
-        form->setVerticalSpacing(13);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setContentsMargins(20, 18, 20, 18);
+        form->setHorizontalSpacing(14);
+        form->setVerticalSpacing(10);
         form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
         m_regCompletionLabel = new QLabel(QStringLiteral("请完成必填项"));
         m_regCompletionLabel->setObjectName(QStringLiteral("registrationCompletion"));
-        m_regCompletionLabel->setStyleSheet(QStringLiteral(
-            "color:#d97706;font-size:12px;font-weight:600;padding:2px 0 8px 0;"));
-        form->addRow(QString(), m_regCompletionLabel);
+        UiKit::setTone(m_regCompletionLabel, QStringLiteral("warn"));
+        m_refreshClassBtn = new QPushButton(QStringLiteral("清除筛选"));
+        m_refreshClassBtn->setToolTip(QStringLiteral("清除当前专业部和班级筛选条件"));
+        UiKit::setButtonVariant(m_refreshClassBtn, QStringLiteral("ghost"));
+        auto *formTopRow = new QHBoxLayout;
+        formTopRow->setContentsMargins(0, 0, 0, 0);
+        formTopRow->addWidget(m_regCompletionLabel, 1);
+        formTopRow->addWidget(m_refreshClassBtn, 0, Qt::AlignRight);
+        form->addRow(formTopRow);
 
         m_regDeptCombo = new QComboBox;
-        m_regDeptCombo->setMinimumWidth(540);
-        m_regDeptCombo->setMaximumWidth(780);
-        m_regDeptCombo->setMinimumHeight(46);
+        m_regDeptCombo->setMinimumWidth(160);
+        m_regDeptCombo->setMinimumHeight(34);
+        m_regDeptCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         enableComboFilter(m_regDeptCombo);
         m_regDeptCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入专业部"));
         m_regDeptCombo->setCurrentIndex(-1);
         m_regDeptCombo->clearEditText();
         m_regClassCombo = new QComboBox;
-        m_regClassCombo->setMinimumWidth(540);
-        m_regClassCombo->setMaximumWidth(780);
-        m_regClassCombo->setMinimumHeight(46);
+        m_regClassCombo->setMinimumWidth(160);
+        m_regClassCombo->setMinimumHeight(34);
+        m_regClassCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         enableComboFilter(m_regClassCombo);
         m_regClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入班级"));
-        m_refreshClassBtn = new QPushButton(QStringLiteral("清除专业部/班级筛选"));
-        m_refreshClassBtn->setToolTip(QStringLiteral("清除当前专业部和班级筛选条件"));
-        m_refreshClassBtn->setFixedWidth(210);
-        m_refreshClassBtn->setMinimumHeight(46);
-        auto *classRow = new QHBoxLayout;
-        classRow->setSpacing(8);
-        classRow->addWidget(m_regClassCombo, 1);
-        classRow->addWidget(m_refreshClassBtn);
         form->addRow(QStringLiteral("专业部:"), m_regDeptCombo);
-        form->addRow(QStringLiteral("班级:"), classRow);
+        form->addRow(QStringLiteral("班级:"), m_regClassCombo);
 
         m_regNameEdit = new QLineEdit;
         m_regNameEdit->setPlaceholderText(QStringLiteral("输入姓名搜索，并从候选中选择人员档案"));
         m_regNameEdit->setClearButtonEnabled(true);
-        m_regNameEdit->setMinimumWidth(300);
-        m_regNameEdit->setMaximumWidth(940);
-        m_regNameEdit->setMinimumHeight(46);
+        m_regNameEdit->setMinimumWidth(160);
+        m_regNameEdit->setMinimumHeight(34);
         m_regNameEdit->installEventFilter(this);
         m_regSearchHint = new QLabel(QStringLiteral("连接管理端后，输入姓名即可搜索"));
         m_regSearchHint->setObjectName(QStringLiteral("regFieldHint"));
-        m_regSearchHint->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
+        UiKit::setTone(m_regSearchHint, QStringLiteral("muted"));
+        m_regSearchHint->hide();
         auto *nameColumn = new QVBoxLayout;
         nameColumn->setContentsMargins(0, 0, 0, 0);
         nameColumn->setSpacing(4);
-        auto *nameRow = new QHBoxLayout;
-        auto *faceButton = new QPushButton(QStringLiteral("人脸识别"));
-        faceButton->setObjectName(QStringLiteral("registrationFaceButton"));
-        faceButton->setMinimumHeight(46);
-        faceButton->setToolTip(QStringLiteral("拍摄正脸，从本机管理端人员照片中查找档案"));
-        nameRow->addWidget(m_regNameEdit, 1);
-        nameRow->addWidget(faceButton);
-        nameColumn->addLayout(nameRow);
-        connect(faceButton, &QPushButton::clicked, this, &MainWindow::registerByFace);
+        nameColumn->addWidget(m_regNameEdit);
         nameColumn->addWidget(m_regSearchHint);
         form->addRow(QStringLiteral("姓名:"), nameColumn);
 
@@ -178,9 +321,9 @@ void MainWindow::buildRegistrationPage()
         m_regGenderCombo->addItem(QStringLiteral("男"), QStringLiteral("男"));
         m_regGenderCombo->addItem(QStringLiteral("女"), QStringLiteral("女"));
         m_regGenderCombo->addItem(QStringLiteral("-"), QString());
-        m_regGenderCombo->setMinimumWidth(120);
+        m_regGenderCombo->setMinimumWidth(100);
         m_regGenderCombo->setMaximumWidth(220);
-        m_regGenderCombo->setMinimumHeight(46);
+        m_regGenderCombo->setMinimumHeight(34);
         form->addRow(QStringLiteral("性别:"), m_regGenderCombo);
 
         m_regReasonCombo = new QComboBox;
@@ -188,25 +331,23 @@ void MainWindow::buildRegistrationPage()
         m_regReasonCombo->addItem(QStringLiteral("损坏或丢失"), QStringLiteral("损坏或丢失"));
         m_regReasonCombo->addItem(QStringLiteral("更改住宿/走读"), QStringLiteral("更改住宿/走读"));
         m_regReasonCombo->addItem(QStringLiteral("更换班级"), QStringLiteral("更换班级"));
-        m_regReasonCombo->setMinimumWidth(320);
+        m_regReasonCombo->setMinimumWidth(160);
         m_regReasonCombo->setMaximumWidth(480);
-        m_regReasonCombo->setMinimumHeight(46);
+        m_regReasonCombo->setMinimumHeight(34);
         form->addRow(QStringLiteral("原因*:"), m_regReasonCombo);
 
         m_regNewClassRow = new QWidget;
         auto *newClassLayout = new QHBoxLayout(m_regNewClassRow);
         newClassLayout->setContentsMargins(0, 0, 0, 0);
         m_regNewClassCombo = new QComboBox;
-        m_regNewClassCombo->setMinimumWidth(540);
-        m_regNewClassCombo->setMaximumWidth(780);
-        m_regNewClassCombo->setMinimumHeight(46);
+        m_regNewClassCombo->setMinimumWidth(160);
+        m_regNewClassCombo->setMinimumHeight(34);
         m_regNewClassCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         enableComboFilter(m_regNewClassCombo);
         m_regNewClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("请选择或输入新班级"));
         m_regNewClassCombo->setCurrentIndex(-1);
         m_regNewClassCombo->clearEditText();
         newClassLayout->addWidget(m_regNewClassCombo, 1);
-        newClassLayout->addStretch(0);
         m_regNewClassLabel = new QLabel(QStringLiteral("新班级*:"));
         form->addRow(m_regNewClassLabel, m_regNewClassRow);
         m_regNewClassLabel->hide();
@@ -215,22 +356,22 @@ void MainWindow::buildRegistrationPage()
         m_regRemarkEdit = new QLineEdit;
         m_regRemarkEdit->setPlaceholderText(QStringLiteral("可填写特殊要求或其他说明"));
         m_regRemarkEdit->setClearButtonEnabled(true);
-        m_regRemarkEdit->setMaximumWidth(940);
-        m_regRemarkEdit->setMinimumHeight(46);
+        m_regRemarkEdit->setMinimumWidth(160);
+        m_regRemarkEdit->setMinimumHeight(34);
         form->addRow(QStringLiteral("备注:"), m_regRemarkEdit);
 
         m_regProofRow = new QWidget;
         auto *proofLayout = new QHBoxLayout(m_regProofRow);
         proofLayout->setContentsMargins(0, 0, 0, 0);
-        proofLayout->setSpacing(8);
+        proofLayout->setSpacing(6);
         m_regProofEdit = new QLineEdit;
         m_regProofEdit->setReadOnly(true);
         m_regProofEdit->setPlaceholderText(QStringLiteral("请选择证明图片（必填）"));
-        m_regProofEdit->setMinimumHeight(46);
-        m_regProofButton = new QPushButton(QStringLiteral("选择图片…"));
-        m_regCameraButton = new QPushButton(QStringLiteral("摄像头拍摄…"));
-        m_regProofButton->setMinimumHeight(46);
-        m_regCameraButton->setMinimumHeight(46);
+        m_regProofEdit->setMinimumHeight(34);
+        m_regProofButton = new QPushButton(QStringLiteral("选择…"));
+        m_regCameraButton = new QPushButton(QStringLiteral("拍照…"));
+        m_regProofButton->setMinimumHeight(34);
+        m_regCameraButton->setMinimumHeight(34);
         proofLayout->addWidget(m_regProofEdit, 1);
         proofLayout->addWidget(m_regProofButton);
         proofLayout->addWidget(m_regCameraButton);
@@ -240,7 +381,7 @@ void MainWindow::buildRegistrationPage()
         m_regProofRow->hide();
 
         auto *optRow = new QHBoxLayout;
-        optRow->setSpacing(14);
+        optRow->setSpacing(12);
         m_regDayRadio = new QRadioButton(QStringLiteral("走读"));
         m_regBoardRadio = new QRadioButton(QStringLiteral("住宿"));
         m_regDayRadio->setChecked(true);
@@ -249,53 +390,71 @@ void MainWindow::buildRegistrationPage()
         regGroup->addButton(m_regBoardRadio);
         optRow->addWidget(m_regDayRadio);
         optRow->addWidget(m_regBoardRadio);
-        optRow->addSpacing(24);
+        optRow->addSpacing(16);
         optRow->addWidget(new QLabel(QStringLiteral("配件:")));
-        auto *cardLabel = new QLabel(QStringLiteral("卡片 · 固定包含"));
-        cardLabel->setToolTip(QStringLiteral("每条登记任务固定包含卡片"));
+        auto *cardCheck = new QCheckBox(QStringLiteral("卡片"));
+        cardCheck->setChecked(true);
+        cardCheck->setEnabled(false);
+        cardCheck->setToolTip(QStringLiteral("每条登记任务固定包含卡片"));
         m_chkShell = new QCheckBox(QStringLiteral("卡壳"));
         m_chkRope = new QCheckBox(QStringLiteral("挂绳"));
         m_chkPhotoPrint = new QCheckBox(QStringLiteral("打印照片"));
-        optRow->addWidget(cardLabel);
+        optRow->addWidget(cardCheck);
         optRow->addWidget(m_chkShell);
         optRow->addWidget(m_chkRope);
         optRow->addWidget(m_chkPhotoPrint);
         optRow->addStretch(1);
         m_regPaymentPreview = new QLabel;
         m_regPaymentPreview->setObjectName(QStringLiteral("regPaymentPreview"));
-        m_regPaymentPreview->setStyleSheet(QStringLiteral("font-size:11px;color:#888;"));
+        UiKit::setTone(m_regPaymentPreview, QStringLiteral("muted"));
         m_regPaymentPreview->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         optRow->addWidget(m_regPaymentPreview);
         m_submitRegBtn = new QPushButton(QStringLiteral("登记"));
         m_submitRegBtn->setObjectName(QStringLiteral("regPrimaryButton"));
-        m_submitRegBtn->setFixedHeight(48);
-        m_submitRegBtn->setMinimumWidth(160);
-        m_submitRegBtn->setMaximumWidth(220);
+        m_submitRegBtn->setMinimumHeight(38);
+        m_submitRegBtn->setMinimumWidth(132);
         m_submitRegBtn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        m_submitRegBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-weight:bold; color:#fff; "
-            "background:#2f7cd6; padding:4px 24px; border-radius:3px; }"
-            "QPushButton:hover { background:#3a8ae0; }"
-            "QPushButton:pressed { background:#2868b8; }"
-            "QPushButton:disabled { background:#555;color:#999; }"));
+        UiKit::setButtonVariant(m_submitRegBtn, QStringLiteral("primary"));
         optRow->addWidget(m_submitRegBtn);
         form->addRow(optRow);
+
+        contentCol->addWidget(formGrp);
         auto *formCenter = new QHBoxLayout;
         formCenter->addStretch(1);
-        formCenter->addWidget(formGrp, 1);
+        formCenter->addWidget(contentWrap, 10, Qt::AlignTop);
         formCenter->addStretch(1);
         root->addLayout(formCenter, 1);
         root->addStretch(1);
 
+        new RegistrationResponsiveFilter({
+            m_regPage,
+            root,
+            contentWrap,
+            formGrp,
+            form,
+            faceButton,
+            m_submitRegBtn,
+            m_refreshClassBtn,
+            m_regFullscreenBtn,
+            {m_regDeptCombo, m_regClassCombo, m_regNameEdit, m_regGenderCombo,
+             m_regReasonCombo, m_regNewClassCombo, m_regRemarkEdit,
+             m_regProofEdit, m_regProofButton, m_regCameraButton},
+            [this] {
+                if (m_regSuggestionPopup && m_regSuggestionPopup->isVisible())
+                    showRegSuggestions();
+            }
+        });
+
         // --- 本地登记记录：与自助填写流程分离，放入独立标签页 ---
         m_regRecordsPage = new QWidget;
         auto *recordsRoot = new QVBoxLayout(m_regRecordsPage);
-        recordsRoot->setContentsMargins(14, 14, 14, 14);
-        recordsRoot->setSpacing(10);
+        recordsRoot->setContentsMargins(12, 12, 12, 12);
+        recordsRoot->setSpacing(8);
         auto *recordsTitle = new QLabel(QStringLiteral("本地登记记录"));
-        recordsTitle->setStyleSheet(QStringLiteral("font-size:20px;font-weight:700;"));
+        UiKit::setRole(recordsTitle, QStringLiteral("title"));
         recordsRoot->addWidget(recordsTitle);
         auto *recBtnRow = new QHBoxLayout;
+        recBtnRow->setSpacing(6);
         m_regRecordSummary = new QLabel(QStringLiteral("本机登记 0 条"));
         m_regRecordSummary->setObjectName(QStringLiteral("regRecordSummary"));
         m_regImportBtn = new QPushButton(QStringLiteral("导入Excel"));
@@ -313,37 +472,32 @@ void MainWindow::buildRegistrationPage()
 
         // --- 登记记录表 ---
         m_regTable = new QTableWidget(0, 12);
-        preserveTableStatusOnSelection(m_regTable);
         m_regTable->setObjectName(QStringLiteral("regRecordTable"));
         m_regTable->setHorizontalHeaderLabels({
             QStringLiteral("勾选"), QStringLiteral("姓名"), QStringLiteral("专业部"),
             QStringLiteral("班级"),
             QStringLiteral("走读/住宿"), QStringLiteral("配件"), QStringLiteral("原因"),
-            QStringLiteral("证明"), QStringLiteral("状态"), QStringLiteral("是否付款"),
+            QStringLiteral("证明"), QStringLiteral("状态"), QStringLiteral("付款"),
             QStringLiteral("提交时间"), QStringLiteral("备注")
         });
-        m_regTable->verticalHeader()->setVisible(false);
         m_regTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_regTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        m_regTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_regTable->setContextMenuPolicy(Qt::CustomContextMenu);
-        m_regTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-        m_regTable->horizontalHeader()->setMinimumSectionSize(40);
-        m_regTable->horizontalHeader()->setStretchLastSection(true);
-        m_regTable->setColumnWidth(0, 44);
-        m_regTable->setColumnWidth(1, 100);
-        m_regTable->setColumnWidth(2, 125);
-        m_regTable->setColumnWidth(3, 130);
-        m_regTable->setColumnWidth(4, 85);
-        m_regTable->setColumnWidth(5, 130);
-        m_regTable->setColumnWidth(6, 115);
-        m_regTable->setColumnWidth(7, 160);
-        m_regTable->setColumnWidth(8, 85);
-        m_regTable->setColumnWidth(9, 80);
-        m_regTable->setColumnWidth(10, 145);
-        m_regTable->setColumnWidth(11, 160);
-        m_regTable->setAlternatingRowColors(true);
-        enableCheckableHeaderToggle(m_regTable);
+        const QVector<UiKit::ColumnSpec> regSpecs = {
+            {0, 36, 0, 36},
+            {1, 68, 8},
+            {2, 88, 11},
+            {3, 92, 12},
+            {4, 64, 7},
+            {5, 86, 10},
+            {6, 82, 10},
+            {7, 84, 10},
+            {8, 62, 7},
+            {9, 46, 5},
+            {10, 114, 14},
+            {11, 86, 10},
+        };
+        UiKit::configureTable(m_regTable, regSpecs, true);
         m_regTable->viewport()->installEventFilter(this);
         m_regTable->viewport()->setMouseTracking(true);
         recordsRoot->addWidget(m_regTable, 1);
@@ -358,9 +512,7 @@ void MainWindow::buildRegistrationPage()
         connect(m_regFullscreenBtn, &QPushButton::clicked, this, [this] {
             if (isFullScreen()) showNormal();
             else showFullScreen();
-            if (m_regFullscreenBtn)
-                m_regFullscreenBtn->setText(isFullScreen()
-                    ? QStringLiteral("退出全屏  Esc") : QStringLiteral("全屏登记  F11"));
+            updateRegistrationFullscreenButton();
         });
         connect(m_refreshClassBtn, &QPushButton::clicked, this, [this]{
             {
@@ -466,6 +618,14 @@ void MainWindow::buildRegistrationPage()
         connect(m_regTemplateBtn, &QPushButton::clicked, this, &MainWindow::onGenerateRegTemplate);
         connect(m_regResendBtn, &QPushButton::clicked, this, &MainWindow::onResendRegRecords);
         connect(m_regDelBtn, &QPushButton::clicked, this, &MainWindow::onDeleteRegRecords);
+        for (QWidget *w : {static_cast<QWidget *>(m_regFullscreenBtn),
+                           static_cast<QWidget *>(m_refreshClassBtn),
+                           static_cast<QWidget *>(m_regImportBtn),
+                           static_cast<QWidget *>(m_regTemplateBtn),
+                           static_cast<QWidget *>(m_regResendBtn),
+                           static_cast<QWidget *>(m_regDelBtn)}) {
+            UiKit::setTabStop(w, false);
+        }
         connect(m_regTable, &QTableWidget::cellDoubleClicked, this,
                 [this](int row, int){ openPaymentForTask(row); });
         connect(m_regTable, &QTableWidget::customContextMenuRequested,

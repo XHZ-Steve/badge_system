@@ -1,10 +1,17 @@
 #include "netclient.h"
 
 #include <QAbstractSocket>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
+#include <algorithm>
 
 namespace {
+constexpr auto kMasterDiscoverProbe = "BADGE_MASTER_DISCOVER_V1";
+constexpr qint64 kMasterExpireMs = 10000;
+
 // 指数退避序列(秒): 2,4,8,15,30 封顶循环
 const int kBackoffSecs[] = {2, 4, 8, 15, 30};
 constexpr int kBackoffCount = 5;
@@ -29,6 +36,152 @@ QString normalizeLocalHost(const QString &host)
     return h;
 }
 } // namespace
+
+MasterDiscoveryClient::MasterDiscoveryClient(QObject *parent) : QObject(parent)
+{
+    connect(&m_timer, &QTimer::timeout, this, &MasterDiscoveryClient::probeNow);
+}
+
+MasterDiscoveryClient::~MasterDiscoveryClient()
+{
+    stop();
+}
+
+void MasterDiscoveryClient::setDiscoveryPort(quint16 port)
+{
+    m_discoveryPort = port;
+}
+
+void MasterDiscoveryClient::start(int intervalMs)
+{
+    if (!m_socket) {
+        m_socket = new QUdpSocket(this);
+        m_socket->setProxy(QNetworkProxy::NoProxy);
+        if (m_socket->bind(QHostAddress::AnyIPv4, 0,
+                           QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+            connect(m_socket, &QUdpSocket::readyRead,
+                    this, &MasterDiscoveryClient::onReadyRead);
+        } else {
+            m_socket->deleteLater();
+            m_socket = nullptr;
+            return;
+        }
+    }
+    m_timer.start(qMax(500, intervalMs));
+    probeNow();
+}
+
+void MasterDiscoveryClient::stop()
+{
+    m_timer.stop();
+    if (m_socket) {
+        m_socket->close();
+        m_socket->deleteLater();
+        m_socket = nullptr;
+    }
+}
+
+void MasterDiscoveryClient::probeNow()
+{
+    pruneExpired();
+    if (!m_socket || m_discoveryPort == 0) return;
+    const QByteArray probe(kMasterDiscoverProbe);
+    m_socket->writeDatagram(probe, QHostAddress::Broadcast, m_discoveryPort);
+    m_socket->writeDatagram(probe, QHostAddress::LocalHost, m_discoveryPort);
+    const auto ifaces = QNetworkInterface::allInterfaces();
+    for (const auto &ifc : ifaces) {
+        if (!ifc.flags().testFlag(QNetworkInterface::IsUp)
+            || !ifc.flags().testFlag(QNetworkInterface::IsRunning)
+            || ifc.flags().testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        for (const auto &entry : ifc.addressEntries()) {
+            const QHostAddress bc = entry.broadcast();
+            if (bc.protocol() == QAbstractSocket::IPv4Protocol && !bc.isNull())
+                m_socket->writeDatagram(probe, bc, m_discoveryPort);
+        }
+    }
+}
+
+void MasterDiscoveryClient::onReadyRead()
+{
+    bool changed = false;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    while (m_socket && m_socket->hasPendingDatagrams()) {
+        QHostAddress sender;
+        quint16 senderPort = 0;
+        QByteArray datagram;
+        datagram.resize(int(m_socket->pendingDatagramSize()));
+        m_socket->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
+
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(datagram, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) continue;
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("type")).toString() != QStringLiteral("badge-master-announce"))
+            continue;
+        const int port = obj.value(QStringLiteral("port")).toInt();
+        if (port < 1 || port > 65535) continue;
+
+        QString host;
+        if (!sender.isLoopback() && sender.protocol() == QAbstractSocket::IPv4Protocol) {
+            host = sender.toString();
+        } else {
+            const QJsonArray ips = obj.value(QStringLiteral("ips")).toArray();
+            if (!ips.isEmpty()) host = ips.first().toString().trimmed();
+            if (host.isEmpty()) host = QStringLiteral("127.0.0.1");
+        }
+        const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
+        const bool requireConfirm = obj.value(QStringLiteral("require_confirm")).toBool(false);
+
+        DiscoveredMaster entry;
+        entry.host = host;
+        entry.port = quint16(port);
+        entry.name = name.isEmpty() ? host : name;
+        entry.requireConfirm = requireConfirm;
+        entry.lastSeenMs = nowMs;
+
+        const QString ep = entry.endpoint();
+        bool found = false;
+        for (DiscoveredMaster &existing : m_masters) {
+            if (existing.endpoint() == ep) {
+                if (existing.name != entry.name || existing.requireConfirm != entry.requireConfirm)
+                    changed = true;
+                existing = entry;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            m_masters.append(entry);
+            changed = true;
+        }
+    }
+    if (changed) {
+        std::sort(m_masters.begin(), m_masters.end(),
+                  [](const DiscoveredMaster &a, const DiscoveredMaster &b) {
+                      return a.endpoint() < b.endpoint();
+                  });
+    }
+    const int before = m_masters.size();
+    pruneExpired();
+    if (m_masters.size() != before) changed = false; // pruneExpired already emitted
+    if (changed)
+        emit mastersChanged(m_masters);
+}
+
+void MasterDiscoveryClient::pruneExpired()
+{
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const int before = m_masters.size();
+    m_masters.erase(std::remove_if(m_masters.begin(), m_masters.end(),
+                                   [nowMs](const DiscoveredMaster &m) {
+                                       return nowMs - m.lastSeenMs > kMasterExpireMs;
+                                   }),
+                    m_masters.end());
+    if (m_masters.size() != before)
+        emit mastersChanged(m_masters);
+}
 
 NetClient::NetClient(QObject *parent) : QObject(parent)
 {
@@ -84,9 +237,10 @@ bool NetClient::isReady() const
 
 bool NetClient::isConnecting() const
 {
-    return m_sock && (m_sock->state() == QAbstractSocket::ConnectingState
-                      || m_sock->state() == QAbstractSocket::HostLookupState
-                      || (m_sock->state() == QAbstractSocket::ConnectedState && !m_welcomed));
+    return m_awaitingConfirm
+           || (m_sock && (m_sock->state() == QAbstractSocket::ConnectingState
+                          || m_sock->state() == QAbstractSocket::HostLookupState
+                          || (m_sock->state() == QAbstractSocket::ConnectedState && !m_welcomed)));
 }
 
 void NetClient::connectToServer()
@@ -106,6 +260,11 @@ void NetClient::startConnection(bool resetBackoff)
     m_reconnectTimer.stop();
     m_handshakeTimer.stop();
     m_helloRetryTimer.stop();
+    if (m_awaitingConfirm) {
+        m_awaitingConfirm = false;
+        m_pendingConfirmCode.clear();
+        emit confirmationCleared();
+    }
     m_restarting = true;
     m_sock->abort();
     m_restarting = false;
@@ -125,7 +284,22 @@ void NetClient::disconnectFromServer()
     if (m_sock->state() != QAbstractSocket::UnconnectedState)
         m_sock->abort();
     m_welcomed = false;
+    if (m_awaitingConfirm) {
+        m_awaitingConfirm = false;
+        m_pendingConfirmCode.clear();
+        emit confirmationCleared();
+    }
     setStateText(QStringLiteral("未连接"));
+}
+
+void NetClient::confirmConnection(const QString &code)
+{
+    if (!m_awaitingConfirm || !m_sock || m_sock->state() != QAbstractSocket::ConnectedState)
+        return;
+    const QString clean = code.trimmed().isEmpty() ? m_pendingConfirmCode : code.trimmed();
+    sendLine(TaskProto::makeAuthConfirm(clean));
+    m_sock->flush();
+    setStateText(QStringLiteral("已确认识别码，等待管理端允许…"));
 }
 
 void NetClient::onConnected()
@@ -162,10 +336,44 @@ void NetClient::onReadyRead()
             sendLine(TaskProto::makePong(msg.value(QStringLiteral("t")).toInteger()));
             continue;
         }
+        if (type == TaskProto::Type::AuthPending) {
+            m_helloRetryTimer.stop();
+            m_handshakeTimer.start(65000);
+            m_awaitingConfirm = true;
+            m_pendingConfirmCode = msg.value(QStringLiteral("code")).toString().trimmed();
+            const QString masterName = msg.value(QStringLiteral("master_name")).toString().trimmed();
+            setStateText(QStringLiteral("等待双端核对识别码 %1…").arg(m_pendingConfirmCode));
+            emit confirmationRequired(m_pendingConfirmCode, masterName);
+            continue;
+        }
+        if (type == TaskProto::Type::AuthRejected) {
+            const QString reason = msg.value(QStringLiteral("reason")).toString().trimmed();
+            const QString text = reason.isEmpty() ? QStringLiteral("管理端已拒绝连接") : reason;
+            m_userStopped = true;
+            m_reconnectTimer.stop();
+            m_handshakeTimer.stop();
+            m_helloRetryTimer.stop();
+            if (m_awaitingConfirm) {
+                m_awaitingConfirm = false;
+                m_pendingConfirmCode.clear();
+                emit confirmationCleared();
+            }
+            m_restarting = true;
+            m_sock->abort();
+            m_restarting = false;
+            setStateText(text);
+            emit confirmationRejected(text);
+            return;
+        }
         if (type == TaskProto::Type::Welcome) {
             if (m_welcomed) continue;
             m_handshakeTimer.stop();
             m_helloRetryTimer.stop();
+            if (m_awaitingConfirm) {
+                m_awaitingConfirm = false;
+                m_pendingConfirmCode.clear();
+                emit confirmationCleared();
+            }
             m_welcomed = true;
             m_backoffIdx = 0;
             setStateText(QStringLiteral("已连接管理端 %1:%2").arg(m_host).arg(m_port));
@@ -187,6 +395,11 @@ void NetClient::onDisconnected()
     m_helloRetryTimer.stop();
     const bool was = m_welcomed;
     m_welcomed = false;
+    if (m_awaitingConfirm) {
+        m_awaitingConfirm = false;
+        m_pendingConfirmCode.clear();
+        emit confirmationCleared();
+    }
     if (was) emit readyChanged(false);
     if (!m_userStopped && !m_restarting) {
         if (!m_reconnectTimer.isActive()) {

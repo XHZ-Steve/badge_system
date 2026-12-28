@@ -40,11 +40,16 @@ void MainWindow::prepareFiltersForEditedStudent(const Student &student)
     // 胸卡制作：从最具体的姓名/关键字向班级、专业部检查，仅清除失配层级。
     QStringList departments = comboTags(m_badgeDeptCombo);
     QStringList classes = comboTags(m_badgeClassCombo);
+    QStringList nameTags = comboTags(m_badgeNameCombo);
     QString name = comboFilterValue(m_badgeNameCombo, QString());
     const QString badgeKeyword = m_badgeSearchEdit ? m_badgeSearchEdit->text().trimmed() : QString();
     const QString boarding = m_boardingFilter();
 
-    if (!name.isEmpty() && name != student.name) {
+    if (!nameTags.isEmpty() && !StudentFilter::matchesAnyTag(student.name, nameTags)) {
+        if (auto *tags = comboTagEdit(m_badgeNameCombo)) tags->clearTags(false);
+        nameTags.clear();
+    }
+    if (!name.isEmpty() && !StudentFilter::matchesTerm(student.name, name)) {
         name.clear();
         m_badgeNameCombo->blockSignals(true);
         m_badgeNameCombo->setCurrentIndex(-1);
@@ -130,6 +135,7 @@ void MainWindow::refreshFilters()
     m_badgeClassCombo->clearEditText();
     m_badgeClassCombo->blockSignals(false);
 
+    if (auto *tags = comboTagEdit(m_badgeNameCombo)) tags->clearTags(false);
     m_badgeNameCombo->blockSignals(true);
     m_badgeNameCombo->clear();
     for (const QString &n : m_db.distinctNames()) m_badgeNameCombo->addItem(n, n);
@@ -184,6 +190,7 @@ void MainWindow::onBadgeClassChanged()
         if (!names.contains(student.name)) names.append(student.name);
     }
     names.sort(Qt::CaseInsensitive);
+    if (auto *tags = comboTagEdit(m_badgeNameCombo)) tags->clearTags(false);
     m_badgeNameCombo->blockSignals(true);
     m_badgeNameCombo->clear();
     for (const QString &n : names) m_badgeNameCombo->addItem(n, n);
@@ -214,9 +221,13 @@ void MainWindow::refreshBadgeList()
 {
     const QStringList departments = comboTags(m_badgeDeptCombo);
     const QStringList classes = comboTags(m_badgeClassCombo);
+    QStringList names = comboTags(m_badgeNameCombo);
+    const QString typedName = comboFilterValue(m_badgeNameCombo, QString());
+    if (!typedName.isEmpty() && !names.contains(typedName))
+        names.append(typedName);
     QString boarding = m_boardingFilter();
-    QString name = comboFilterValue(m_badgeNameCombo, QString());
     QString kw = m_badgeSearchEdit ? m_badgeSearchEdit->text().trimmed() : QString();
+    const bool useAdvancedKw = StudentFilter::containsAdvancedFilter(kw);
 
     const int gen = ++m_searchGeneration;
     const QString dbPath = m_dbPath;
@@ -229,20 +240,23 @@ void MainWindow::refreshBadgeList()
                 if (gen != m_searchGeneration) return; // 已过期, 丢弃
                 applyBadgeList(list);
             });
-    watcher->setFuture(QtConcurrent::run([dbPath, departments, classes, boarding, name, kw, photoId]() {
+    watcher->setFuture(QtConcurrent::run([dbPath, departments, classes, names, boarding, kw, useAdvancedKw, photoId]() {
         if (photoId > 0) {
-            const auto rows = DbManager::queryBackground(dbPath, QString(), QString(), QString(), QString(), name);
+            const auto rows = DbManager::queryBackground(dbPath, QString(), QString(), QString(), QString(), QString());
             const auto match = std::find_if(rows.cbegin(), rows.cend(),
                                             [photoId](const Student &student) { return student.id == photoId; });
             return match == rows.cend() ? QVector<Student>{} : QVector<Student>{*match};
         }
-        QVector<Student> rows = DbManager::queryBackground(dbPath, QString(), QString(), boarding, kw, name);
-        if (departments.isEmpty() && classes.isEmpty()) return rows;
+        const QString sqlKw = useAdvancedKw ? QString() : kw;
+        QVector<Student> rows = DbManager::queryBackground(dbPath, QString(), QString(), boarding, sqlKw, QString());
+        if (departments.isEmpty() && classes.isEmpty() && names.isEmpty() && !useAdvancedKw) return rows;
         QVector<Student> filtered;
         filtered.reserve(rows.size());
         for (const Student &student : rows) {
             if (!StudentFilter::matchesAnyTag(student.department, departments)) continue;
             if (!StudentFilter::matchesAnyTag(student.className, classes)) continue;
+            if (!StudentFilter::matchesAnyTag(student.name, names)) continue;
+            if (useAdvancedKw && !StudentFilter::studentMatchesKeyword(student, kw)) continue;
             filtered.append(student);
         }
         return filtered;
@@ -266,14 +280,14 @@ void MainWindow::updateSearchHint()
 {
     if (!m_badgeSearchEdit) return;
     QStringList f = m_db.extraFields();
-    QString tip = QStringLiteral("空格分隔多词组合搜索, 如: 计 张 (班级含\"计\"且姓名含\"张\")");
+    QString tip = QStringLiteral("空格=且，逗号(, / ，)=或，支持正则表达式（如: ^张|李）");
     if (!f.isEmpty()) {
-        tip += QStringLiteral("\n额外字段(可搜索): %1").arg(f.join(QStringLiteral("、")));
+        tip += QStringLiteral("\n额外字段: %1").arg(f.join(QStringLiteral("、")));
         m_badgeSearchEdit->setPlaceholderText(
-            QStringLiteral("可搜额外字段: %1 (或姓名/班级/专业部)").arg(f.join(QStringLiteral("/"))));
+            QStringLiteral("空格=且，逗号=或，支持正则 · %1").arg(f.join(QStringLiteral("/"))));
     } else {
         m_badgeSearchEdit->setPlaceholderText(
-            QStringLiteral("输入关键字实时过滤，空格分隔多词(如: 计 张)"));
+            QStringLiteral("空格=且，逗号=或，支持正则"));
     }
     m_badgeSearchEdit->setToolTip(tip);
 }

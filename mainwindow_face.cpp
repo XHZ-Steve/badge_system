@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "faceruntime.h"
+#include "uikit.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -383,6 +384,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     }
     auto *use = buttons->addButton(printedPhoto ? QStringLiteral("选中制作") : QStringLiteral("填入信息"),
                                    QDialogButtonBox::AcceptRole);
+    UiKit::setButtonVariant(use, QStringLiteral("primary"));
     if (remote) {
         auto *remoteInfo = new QLabel(QStringLiteral("远程识别"));
         remoteInfo->setToolTip(QStringLiteral("摄像头抽样画面经未加密的局域网连接发送给 %1:%2")
@@ -394,6 +396,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     } else {
         layout->addWidget(buttons);
     }
+    UiKit::polishDialog(&dialog);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     use->setEnabled(false);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

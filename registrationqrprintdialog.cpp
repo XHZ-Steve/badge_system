@@ -1,6 +1,7 @@
 #include "registrationqrprintdialog.h"
 #include "appsettingsfile.h"
 #include "badgeprintgeometry.h"
+#include "uikit.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -118,14 +119,17 @@ RegistrationQrPrintDialog::RegistrationQrPrintDialog(const RegistrationQr &code,
     form->addRow(QStringLiteral("距纸张顶部"), m_top);
     form->addRow(QStringLiteral("份数"), m_copies);
     m_feedback->setWordWrap(true);
+    UiKit::setTone(m_feedback, QStringLiteral("warn"));
     form->addRow(m_feedback);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     m_printButton = buttons->addButton(QStringLiteral("打印"), QDialogButtonBox::ActionRole);
+    UiKit::setButtonVariant(m_printButton, QStringLiteral("primary"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
     buttons->button(QDialogButtonBox::Cancel)->setAutoDefault(false);
     m_printButton->setAutoDefault(false);
     root->addWidget(buttons);
+    UiKit::polishDialog(this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_printButton, &QPushButton::clicked, this, &RegistrationQrPrintDialog::print);
     connect(m_printerChoice, &QComboBox::currentIndexChanged, this, &RegistrationQrPrintDialog::updatePaperChoices);

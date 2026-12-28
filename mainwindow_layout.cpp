@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "appsettingsfile.h"
 #include "badgepreviewwidgets.h"
+#include "uikit.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -10,7 +11,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QInputDialog>
+#include <QDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -255,14 +256,12 @@ bool MainWindow::applyLayoutSettings(const QJsonObject &obj, QString *error)
 
 void MainWindow::onSaveLayoutPreset()
 {
-    bool ok = false;
-    QString name = QInputDialog::getText(this, QStringLiteral("保存版面方案"),
-        QStringLiteral("方案名称:"), QLineEdit::Normal,
-        m_layoutPresetCombo->currentText().isEmpty()
-            ? QStringLiteral("方案%1").arg(m_layoutPresetCombo->count() + 1)
-            : m_layoutPresetCombo->currentText(),
-        &ok);
-    if (!ok || name.trimmed().isEmpty()) return;
+    QString name = m_layoutPresetCombo->currentText().isEmpty()
+        ? QStringLiteral("方案%1").arg(m_layoutPresetCombo->count() + 1)
+        : m_layoutPresetCombo->currentText();
+    if (!UiKit::promptText(this, QStringLiteral("保存版面方案"),
+                           QStringLiteral("方案名称:"), &name)
+        || name.trimmed().isEmpty()) return;
     name = name.trimmed();
 
     // 读取已有方案
@@ -363,22 +362,17 @@ void MainWindow::onExportLayoutCode()
 
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("导出版面码"));
-    dialog.resize(620, 230);
+    dialog.resize(620, 210);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *hint = new QLabel(QStringLiteral(
-        "复制下面的版面码，在另一台客户端点击“导入码”即可应用相同版面。码中不包含人员或照片数据。"),
-        &dialog);
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
     auto *codeEdit = new QPlainTextEdit(code, &dialog);
     codeEdit->setReadOnly(true);
     codeEdit->setMaximumBlockCount(1);
     codeEdit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     layout->addWidget(codeEdit, 1);
-    auto *buttons = new QDialogButtonBox(&dialog);
-    auto *copyButton = buttons->addButton(QStringLiteral("复制版面码"), QDialogButtonBox::ActionRole);
-    auto *closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::AcceptRole);
-    layout->addWidget(buttons);
+    auto *copyButton = new QPushButton(QStringLiteral("复制版面码"), &dialog);
+    auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
+    layout->addWidget(UiKit::makeDialogFooter(copyButton, closeButton));
+    UiKit::polishDialog(&dialog);
     bool copied = false;
     connect(copyButton, &QPushButton::clicked, &dialog, [code, codeEdit, &copied]() {
         QApplication::clipboard()->setText(code);
@@ -394,11 +388,10 @@ void MainWindow::onExportLayoutCode()
 
 void MainWindow::onImportLayoutCode()
 {
-    bool ok = false;
-    QString code = QInputDialog::getMultiLineText(
-        this, QStringLiteral("导入版面码"),
-        QStringLiteral("粘贴以 BGL1. 开头的版面码："), QString(), &ok);
-    if (!ok) return;
+    QString code;
+    if (!UiKit::promptMultiLine(this, QStringLiteral("导入版面码"),
+                                QStringLiteral("粘贴以 BGL1. 开头的版面码："), &code))
+        return;
     code = code.trimmed();
     code.remove(QRegularExpression(QStringLiteral("\\s+")));
     if (!code.startsWith(QStringLiteral("BGL1.")) || code.size() > 12000) {

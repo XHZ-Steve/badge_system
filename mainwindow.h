@@ -6,9 +6,11 @@
 #include <QTimer>
 #include <QSet>
 #include <QMap>
+#include <QHash>
 #include <QIcon>
 #include <QCache>
 #include <QJsonObject>
+#include <QPointer>
 #include <memory>
 #include "dbmanager.h"
 #include "badgemaker.h"
@@ -34,12 +36,19 @@ class QRadioButton;
 class QListWidget;
 class QFrame;
 class QGroupBox;
+class QDialog;
+class QFileSystemWatcher;
+class QFormLayout;
+class QMenu;
 class QJsonObject;
 class QSystemTrayIcon;
+class QToolButton;
 class QLockFile;
 class QKeyEvent;
 class BadgeTransformPreview;
 class BadgeZoomOverlay;
+class CommandPalette;
+class OperationLogView;
 class ProofUploadServer;
 class MobileRegistrationServer;
 template <typename T> class QFutureWatcher;
@@ -142,9 +151,13 @@ private slots:
     void saveSettings();
     void setupSystemTray();
     void applyTraySettings();
+    void setupSharedAppearanceSync();
+    void syncSharedAppearanceFromDisk();
+    void updateRegistrationFullscreenButton();
     bool setAutoStartEnabled(bool enabled, QString *error = nullptr);
     bool acquireRoleInstanceLock(int role);
     bool settingsHaveUnsavedChanges() const;
+    void updateSettingsSaveButtonVisibility();
     void restoreSettingsEditors();
     bool confirmPendingSettings();
     void updateRegistrationFormState();
@@ -219,6 +232,8 @@ private slots:
 
 private:
     void buildUi();
+    void registerCommands();
+    void updateStatusBarItems();
     void scheduleFaceIndex();
     void updateWebRegistration();
     void updateMobileRegistration();
@@ -283,6 +298,11 @@ private:
 
     // 跨功能联动
     QTabWidget *m_tabs = nullptr;
+    CommandPalette *m_commandPalette = nullptr;
+    QToolButton *m_statusNetBtn = nullptr;
+    QToolButton *m_statusRoleBtn = nullptr;
+    QToolButton *m_statusCmdBtn = nullptr;
+    QLineEdit *m_settingsSearchEdit = nullptr;
     QPushButton *m_makeBadgeBtn = nullptr;   // Tab1 "制作胸卡" 联动按钮
     QLineEdit *m_badgeSearchEdit = nullptr;  // Tab2 关键字模糊搜索框
     QTimer m_badgeSearchTimer;               // Tab2 搜索防抖
@@ -313,8 +333,15 @@ private:
     // 设置项
     int m_themeMode = 2;     // 0=亮色 1=暗色 2=跟随系统
     int m_backdropType = 0;  // 0=无 1=Mica 2=Mica Alt 3=Acrylic 4=Tabbed 5=自动
+    int m_animationLevel = 0; // 0=完全动画 1=更少动画 2=关闭动画
     QComboBox *m_themeCombo = nullptr;
     QComboBox *m_backdropCombo = nullptr;
+    QComboBox *m_animationCombo = nullptr;
+    QFormLayout *m_settingsNetworkForm = nullptr;
+    QList<QMenu *> m_managementMenus;
+    QFileSystemWatcher *m_settingsWatcher = nullptr;
+    QTimer m_settingsReloadTimer;
+    qint64 m_suppressSettingsSyncUntilMs = 0;
     QString m_databaseDir;   // 自定义数据库目录；按角色存放 students.db / slave.db
     QLineEdit *m_databaseDirEdit = nullptr;
     bool m_trayEnabled = true;
@@ -345,6 +372,10 @@ private:
     int m_dragCheckStartRow = -1;
     int m_dragCheckLastRow = -1;
     int m_dragCheckPrevDir = 0; // 0=未定 1=向下 2=向上
+    int m_personCheckAnchorRow = -1;
+    bool m_dragCheckPreserveBaseline = false;
+    Qt::CheckState m_dragCheckTargetState = Qt::Checked;
+    QVector<Qt::CheckState> m_dragCheckBaseline;
     QTableWidget *m_dragCheckTable = nullptr;
 
     // Tab1: 人员管理
@@ -418,7 +449,7 @@ private:
     QPushButton *m_batchEditBtn = nullptr;
 
     // Tab3: 操作日志
-    QPlainTextEdit *m_logEdit = nullptr;
+    OperationLogView *m_logView = nullptr;
 
     QTimer m_previewTimer;
     QTimer m_statusResetTimer; // 临时状态栏提示结束后恢复常驻信息
@@ -432,7 +463,17 @@ private:
     QString m_slaveName;         // 从机显示名 (主机名)
     NetServer *m_netServer = nullptr;
     NetClient *m_netClient = nullptr;
+    MasterDiscoveryClient *m_masterDiscovery = nullptr;
     ProofUploadServer *m_proofUploadServer = nullptr;
+    QHash<QString, QPointer<QDialog>> m_masterConfirmDialogs;
+    QPointer<QDialog> m_clientConfirmDialog;
+    void updateMasterDiscoveryState();
+    void refreshDiscoveredMasters(const QVector<DiscoveredMaster> &masters);
+    void showMasterConfirmDialog(const QString &pendingId, const QString &slaveId,
+                                 const QString &slaveName, const QString &peer,
+                                 const QString &code);
+    void showClientConfirmDialog(const QString &code, const QString &masterName);
+    void closeClientConfirmDialog();
     int m_netReqId = 0;
     QMap<int, std::function<void(const QJsonObject&)>> m_pendingReplies; // 请求id → 回复处理
 
@@ -520,7 +561,7 @@ private:
     QPushButton *m_regDelBtn = nullptr;
     QPushButton *m_refreshClassBtn = nullptr;
     QTableWidget *m_regTable = nullptr;
-    QLineEdit *m_masterIpEdit = nullptr;
+    QComboBox *m_masterIpCombo = nullptr;
     QLabel *m_connectionPortLabel = nullptr;
     QPushButton *m_connectBtn = nullptr;
     QLabel *m_connStateLabel = nullptr;
@@ -530,17 +571,20 @@ private:
     int m_shellPriceCents = 300;
     int m_ropePriceCents = 200;
     int m_photoPriceCents = 500;
+    bool m_requireClientConfirm = false;
     QString m_deleteTaskPassword;
 
     QTimer m_regSearchTimer; // 姓名搜索防抖
 
-    // 设置页: 角色切换
+    // 设置页: 角色切换与自适应排版
+    std::function<void()> m_relayoutSettings;
     QComboBox *m_roleCombo = nullptr;
     QGroupBox *m_paymentSettingsGroup = nullptr;
     QDoubleSpinBox *m_cardPriceSpin = nullptr;
     QDoubleSpinBox *m_shellPriceSpin = nullptr;
     QDoubleSpinBox *m_ropePriceSpin = nullptr;
     QDoubleSpinBox *m_photoPriceSpin = nullptr;
+    QCheckBox *m_requireClientConfirmCheck = nullptr;
     QLineEdit *m_deleteTaskPasswordEdit = nullptr;
 };
 

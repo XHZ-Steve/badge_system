@@ -1,14 +1,15 @@
 #include "mainwindow.h"
 #include "studentdialog.h"
+#include "studentfilter.h"
 #include "studenttableutils.h"
 #include "combofilter.h"
+#include "uikit.h"
 
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -17,7 +18,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QMessageBox>
-#include <QInputDialog>
 #include <QFutureWatcher>
 #include <QtConcurrent>
 #include <utility>
@@ -42,6 +42,7 @@ void MainWindow::onRefresh()
     QString gender = m_genderCombo ? comboFilterValue(m_genderCombo, QStringLiteral("全部")) : QString();
     QString boarding = m_boardingCombo ? comboFilterValue(m_boardingCombo, QStringLiteral("全部")) : QString();
     QString keyword = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    const bool useAdvancedKw = StudentFilter::containsAdvancedFilter(keyword);
 
     // 后台线程查询 + generation 丢弃过期结果
     const int gen = ++m_personGeneration;
@@ -56,8 +57,17 @@ void MainWindow::onRefresh()
                 if (std::exchange(m_reportDataRefresh, false))
                     showTempStatus(QStringLiteral("数据已刷新"));
             });
-    watcher->setFuture(QtConcurrent::run([dbPath, keyword, dept, gender, boarding]() {
-        return DbManager::queryBackgroundFiltered(dbPath, keyword, QString(), dept, gender, boarding);
+    watcher->setFuture(QtConcurrent::run([dbPath, keyword, useAdvancedKw, dept, gender, boarding]() {
+        const QString sqlKw = useAdvancedKw ? QString() : keyword;
+        QVector<Student> rows = DbManager::queryBackgroundFiltered(dbPath, sqlKw, QString(), dept, gender, boarding);
+        if (!useAdvancedKw) return rows;
+        QVector<Student> filtered;
+        filtered.reserve(rows.size());
+        for (const Student &s : std::as_const(rows)) {
+            if (StudentFilter::studentMatchesKeyword(s, keyword))
+                filtered.append(s);
+        }
+        return filtered;
     }));
 }
 
@@ -65,6 +75,7 @@ void MainWindow::onRefresh()
 void MainWindow::fillPersonnelTable(const QVector<Student> &list)
 {
     hidePhotoHoverPreview(); // 重建表格会销毁旧单元格，先清理悬停引用与延迟提示。
+    m_personCheckAnchorRow = -1;
     const QSet<int> checkedIds = StudentTableUtils::checkedStudentIds(m_table);
     const int activeId = StudentTableUtils::currentStudentId(m_table);
     const bool sortingWasEnabled = m_table->isSortingEnabled();
@@ -132,13 +143,13 @@ void MainWindow::onCustomSort()
     fl->addRow(QStringLiteral("  方向:"), o2);
     fl->addRow(QStringLiteral("第三排序:"), l3);
     fl->addRow(QStringLiteral("  方向:"), o3);
-    fl->addRow(new QLabel(QStringLiteral(
-        "说明: 点击表头也可单列排序。\n多列排序按优先级依次应用(稳定排序)。")));
 
-    auto *btnBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    fl->addRow(btnBox);
-    connect(btnBox, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(btnBox, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto *ok = new QPushButton(QStringLiteral("确定"), &dlg);
+    auto *cancel = new QPushButton(QStringLiteral("取消"), &dlg);
+    fl->addRow(UiKit::makeDialogFooter(ok, cancel));
+    UiKit::polishDialog(&dlg);
+    connect(ok, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
 
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -301,7 +312,7 @@ void MainWindow::onBatchDelete()
 
     // 预览结果数
     auto *previewLabel = new QLabel(QStringLiteral(""));
-    previewLabel->setStyleSheet(QStringLiteral("color: gray;"));
+    UiKit::setTone(previewLabel, QStringLiteral("muted"));
     vl->addWidget(previewLabel);
 
     // 预览按钮: 查询符合条件的数量
@@ -328,7 +339,7 @@ void MainWindow::onBatchDelete()
                 n = rows.size();
             }
             previewLabel->setText(QStringLiteral("勾选/选中 %1 人").arg(n));
-            previewLabel->setStyleSheet(QStringLiteral("color: blue;"));
+            UiKit::setTone(previewLabel, QStringLiteral("accent"));
         } else {
             QString cohort = condCohort->currentData().toString();
             QString dept = condDept->currentData().toString();
@@ -347,16 +358,16 @@ void MainWindow::onBatchDelete()
             previewLabel->setText(QStringLiteral("符合条件 %1 人: %2")
                 .arg(matched.size())
                 .arg(matched.isEmpty() ? QString() : QStringLiteral("前5: ") + previewNames.join(QStringLiteral("、"))));
-            previewLabel->setStyleSheet(matched.isEmpty()
-                ? QStringLiteral("color: gray;") : QStringLiteral("color: red; font-weight: bold;"));
+            UiKit::setTone(previewLabel, matched.isEmpty()
+                ? QStringLiteral("muted") : QStringLiteral("error"));
         }
     });
 
     auto *ok = new QPushButton(QStringLiteral("确定删除"));
     auto *cancel = new QPushButton(QStringLiteral("取消"));
-    auto *row = new QHBoxLayout;
-    row->addStretch(1); row->addWidget(cancel); row->addWidget(ok);
-    vl->addLayout(row);
+    UiKit::setButtonVariant(ok, QStringLiteral("danger"));
+    vl->addWidget(UiKit::makeDialogFooter(ok, cancel));
+    UiKit::polishDialog(&dlg);
 
     connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
     connect(ok, &QPushButton::clicked, this, [&]{
@@ -460,11 +471,11 @@ void MainWindow::batchEditCells(QTableWidget *t, bool fromBadge)
     }
     QString colName = t->horizontalHeaderItem(col) ? t->horizontalHeaderItem(col)->text()
                                                    : QStringLiteral("该字段");
-    bool ok = false;
-    QString newVal = QInputDialog::getText(this, QStringLiteral("批量修改"),
-        QStringLiteral("将选中 %1 个单元格的「%2」统一修改为:").arg(cells.size()).arg(colName),
-        QLineEdit::Normal, QString(), &ok);
-    if (!ok) return;
+    QString newVal;
+    if (!UiKit::promptText(this, QStringLiteral("批量修改"),
+                           QStringLiteral("将选中 %1 个单元格的「%2」统一修改为:").arg(cells.size()).arg(colName),
+                           &newVal))
+        return;
     newVal = newVal.trimmed();
     // 枚举字段校验
     if (colName == QStringLiteral("性别") && newVal != QStringLiteral("男") && newVal != QStringLiteral("女")) {

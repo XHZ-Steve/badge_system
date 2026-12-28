@@ -1,16 +1,16 @@
 #include "mainwindow.h"
 #include "registrationqrlink.h"
-#include "tableheaderbehavior.h"
-#include "tablestatusdelegate.h"
+#include "uikit.h"
 
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QComboBox>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
@@ -26,36 +26,44 @@ void MainWindow::buildPrintTaskPage()
     {
         m_taskPage = new QWidget;
         auto *root = new QVBoxLayout(m_taskPage);
-        root->setContentsMargins(6, 6, 6, 6);
+        root->setContentsMargins(8, 8, 8, 8);
+        root->setSpacing(6);
 
-        // --- 顶部: 监听 + 本机IP + 已连接从机 (端口固定 17777) ---
-        auto *connGrp = new QGroupBox(QStringLiteral("登记端连接"));
-        auto *connL = new QHBoxLayout(connGrp);
+        // --- 顶部: 单行紧凑连接条 (端口固定 17777) ---
+        auto *connFrame = new QFrame;
+        UiKit::setRole(connFrame, QStringLiteral("card"));
+        auto *connL = new QHBoxLayout(connFrame);
+        connL->setContentsMargins(8, 6, 8, 6);
+        connL->setSpacing(8);
         m_listenBtn = new QPushButton(QStringLiteral("开始监听"));
         connL->addWidget(m_listenBtn);
         m_serverStateLabel = new QLabel(QStringLiteral("● 未监听"));
         connL->addWidget(m_serverStateLabel);
-        connL->addSpacing(16);
-        connL->addWidget(new QLabel(QStringLiteral("登记端连接地址")));
+        connL->addSpacing(8);
+        connL->addWidget(new QLabel(QStringLiteral("地址:")));
         m_localIpLabel = new QLabel(QStringLiteral("-"));
         m_localIpLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        auto *addressTimer = new QTimer(connGrp);
+        auto *addressTimer = new QTimer(connFrame);
         connect(addressTimer, &QTimer::timeout, this, [this] {
             if (m_role == 0 && m_localIpLabel->isVisible()) m_localIpLabel->setText(localIpSummary());
         });
         addressTimer->start(3000);
         connL->addWidget(m_localIpLabel, 1);
-        connL->addWidget(new QLabel(QStringLiteral("已连接登记端:")));
+        connL->addWidget(new QLabel(QStringLiteral("已连接:")));
         m_slaveList = new QListWidget;
-        m_slaveList->setFixedSize(240, 56);
+        m_slaveList->setMaximumHeight(28);
+        m_slaveList->setFixedWidth(180);
+        m_slaveList->setFlow(QListView::LeftToRight);
+        m_slaveList->setWrapping(false);
         connL->addWidget(m_slaveList);
-        root->addWidget(connGrp);
+        root->addWidget(connFrame);
         m_webRegistrationLink = new RegistrationQrLink;
         connect(m_webRegistrationLink, &RegistrationQrLink::operationStatus, this, &MainWindow::showTempStatus);
         root->addWidget(m_webRegistrationLink);
 
         // --- 筛选行: 走读/住宿三态切换 + 状态 + 关键字 ---
         auto *filterRow = new QHBoxLayout;
+        filterRow->setSpacing(6);
         filterRow->addWidget(new QLabel(QStringLiteral("走读/住宿:")));
         auto *boardingGroup = new QButtonGroup(this);
         m_btnBoardingAll = new QPushButton(QStringLiteral("全部"));
@@ -63,6 +71,7 @@ void MainWindow::buildPrintTaskPage()
         m_btnBoardingBoard = new QPushButton(QStringLiteral("住宿"));
         for (auto *b : {m_btnBoardingAll, m_btnBoardingDay, m_btnBoardingBoard}) {
             b->setCheckable(true);
+            UiKit::setButtonVariant(b, QStringLiteral("segment"));
             boardingGroup->addButton(b);
         }
         m_btnBoardingAll->setChecked(true);
@@ -96,45 +105,49 @@ void MainWindow::buildPrintTaskPage()
         // --- 中间: 左侧任务表 + 右侧胸卡预览 ---
         auto *midSplit = new QSplitter(Qt::Horizontal);
         midSplit->setChildrenCollapsible(false);
-        midSplit->setHandleWidth(7);
+        midSplit->setHandleWidth(4);
 
         // 左侧任务表
         m_taskTable = new QTableWidget(0, 13);
-        preserveTableStatusOnSelection(m_taskTable);
         m_taskTable->setHorizontalHeaderLabels({
             QStringLiteral("勾选"), QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("专业部"), QStringLiteral("走读/住宿"), QStringLiteral("配件"),
-            QStringLiteral("是否付款"), QStringLiteral("备注"), QStringLiteral("原因"),
-            QStringLiteral("证明"), QStringLiteral("来源登记端"),
+            QStringLiteral("付款"), QStringLiteral("备注"), QStringLiteral("原因"),
+            QStringLiteral("证明"), QStringLiteral("来源"),
             QStringLiteral("状态"), QStringLiteral("提交时间")
         });
-        m_taskTable->verticalHeader()->setVisible(false);
         m_taskTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_taskTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        m_taskTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_taskTable->setContextMenuPolicy(Qt::CustomContextMenu);
+        const QVector<UiKit::ColumnSpec> taskSpecs = {
+            {0, 36, 0, 36},
+            {1, 66, 9},
+            {2, 92, 12},
+            {3, 86, 11},
+            {4, 64, 7},
+            {5, 86, 11},
+            {6, 46, 5},
+            {7, 70, 9, 0, false},
+            {8, 80, 10},
+            {9, 76, 9},
+            {10, 72, 9, 0, false},
+            {11, 62, 7},
+            {12, 112, 13},
+        };
+        UiKit::configureTable(m_taskTable, taskSpecs, true);
         auto *taskHeader = m_taskTable->horizontalHeader();
-        taskHeader->setSectionResizeMode(QHeaderView::Interactive);
-        taskHeader->setMinimumSectionSize(40);
-        taskHeader->setStretchLastSection(true);
-        const int taskWidths[] = {44, 90, 115, 120, 82, 130, 75, 140, 105, 150, 105, 80, 135};
-        for (int column = 0; column < m_taskTable->columnCount(); ++column)
-            m_taskTable->setColumnWidth(column, taskWidths[column]);
-        // 与登记端记录表保持相同的信息阅读顺序；“来源登记端”是管理端独有列，置于末尾。
         const QList<int> taskVisualOrder = {
-            0, 1, 3, 2, 4, 5, 8, 9, 11, 6, 12, 7, 10
+            0, 1, 2, 4, 5, 8, 11, 6, 12, 3, 9, 7, 10
         };
         for (int visualIndex = 0; visualIndex < taskVisualOrder.size(); ++visualIndex) {
             const int currentVisualIndex = taskHeader->visualIndex(taskVisualOrder.at(visualIndex));
             if (currentVisualIndex != visualIndex)
                 taskHeader->moveSection(currentVisualIndex, visualIndex);
         }
-        m_taskTable->setAlternatingRowColors(true);
         m_taskTable->setSortingEnabled(true);
-        m_taskTable->horizontalHeader()->setSectionsClickable(true);
-        m_taskTable->horizontalHeader()->setSortIndicatorShown(true);
+        taskHeader->setSectionsClickable(true);
+        taskHeader->setSortIndicatorShown(true);
         m_taskTable->sortItems(12, Qt::DescendingOrder);
-        enableCheckableHeaderToggle(m_taskTable);
         m_taskTable->viewport()->installEventFilter(this);
         m_taskTable->viewport()->setMouseTracking(true);
         m_taskListsTabs = new QTabWidget;
@@ -142,64 +155,71 @@ void MainWindow::buildPrintTaskPage()
         auto *printListLayout = new QVBoxLayout(printListPage);
         printListLayout->setContentsMargins(0, 0, 0, 0);
         printListLayout->addWidget(m_taskTable);
-        m_taskListsTabs->addTab(printListPage, QStringLiteral("待制作列表"));
+        m_taskListsTabs->addTab(printListPage, QStringLiteral("待制作"));
 
         auto *changePage = new QWidget;
         auto *changeLayout = new QVBoxLayout(changePage);
         changeLayout->setContentsMargins(0, 0, 0, 0);
+        changeLayout->setSpacing(6);
         m_changeRequestTable = new QTableWidget(0, 9);
-        preserveTableStatusOnSelection(m_changeRequestTable);
         m_changeRequestTable->setHorizontalHeaderLabels({
             QStringLiteral("姓名"), QStringLiteral("变更类型"), QStringLiteral("当前值"),
             QStringLiteral("申请值"), QStringLiteral("专业部"), QStringLiteral("班级"),
             QStringLiteral("来源登记端"), QStringLiteral("提交时间"), QStringLiteral("证明")
         });
-        m_changeRequestTable->verticalHeader()->setVisible(false);
         m_changeRequestTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_changeRequestTable->setSelectionMode(QAbstractItemView::SingleSelection);
-        m_changeRequestTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        m_changeRequestTable->setAlternatingRowColors(true);
+        const QVector<UiKit::ColumnSpec> changeSpecs = {
+            {0, 68, 8},
+            {1, 88, 11},
+            {2, 110, 16},
+            {3, 110, 16},
+            {4, 88, 11},
+            {5, 88, 11},
+            {6, 76, 9},
+            {7, 114, 14},
+            {8, 86, 12},
+        };
+        UiKit::configureTable(m_changeRequestTable, changeSpecs, false);
         m_changeRequestTable->viewport()->installEventFilter(this);
         m_changeRequestTable->viewport()->setMouseTracking(true);
-        m_changeRequestTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-        m_changeRequestTable->horizontalHeader()->setStretchLastSection(true);
-        const int changeWidths[] = {90, 130, 230, 230, 125, 125, 110, 145, 140};
-        for (int column = 0; column < m_changeRequestTable->columnCount(); ++column)
-            m_changeRequestTable->setColumnWidth(column, changeWidths[column]);
         changeLayout->addWidget(m_changeRequestTable, 1);
         auto *changeActions = new QHBoxLayout;
+        changeActions->setSpacing(6);
         m_approveChangeBtn = new QPushButton(QStringLiteral("批准变更"));
-        m_approveChangeBtn->setStyleSheet(QStringLiteral(
-            "font-weight:bold;color:#fff;background:#2f7cd6;padding:5px 20px;border-radius:3px;"));
+        UiKit::setButtonVariant(m_approveChangeBtn, QStringLiteral("primary"));
         m_rejectChangeBtn = new QPushButton(QStringLiteral("驳回变更"));
+        UiKit::setButtonVariant(m_rejectChangeBtn, QStringLiteral("danger"));
         changeActions->addWidget(m_approveChangeBtn);
         changeActions->addWidget(m_rejectChangeBtn);
         changeActions->addStretch(1);
         changeLayout->addLayout(changeActions);
-        const int changeTabIndex = m_taskListsTabs->addTab(
-            changePage, QStringLiteral("改动待审核列表"));
-        m_changeRequestBadge = new QLabel;
-        m_changeRequestBadge->setAlignment(Qt::AlignCenter);
-        m_changeRequestBadge->setMinimumSize(15, 15);
-        m_changeRequestBadge->setMaximumHeight(15);
-        m_changeRequestBadge->setStyleSheet(QStringLiteral(
-            "QLabel{color:white;background:#e5484d;border-radius:7px;"
-            "font-size:9px;font-weight:700;padding:0 3px;}"));
-        m_changeRequestBadge->hide();
-        m_taskListsTabs->tabBar()->setTabButton(
-            changeTabIndex, QTabBar::RightSide, m_changeRequestBadge);
+        m_taskListsTabs->addTab(changePage, QStringLiteral("待审核"));
+
         auto *paymentPage = new QWidget;
         auto *paymentLayout = new QVBoxLayout(paymentPage);
+        paymentLayout->setContentsMargins(0, 0, 0, 0);
+        paymentLayout->setSpacing(6);
         m_pendingPaymentTable = new QTableWidget(0, 8);
         m_pendingPaymentTable->setHorizontalHeaderLabels({QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("原因"), QStringLiteral("配件"), QStringLiteral("应收"),
             QStringLiteral("来源"), QStringLiteral("提交时间"), QStringLiteral("证明")});
         m_pendingPaymentTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_pendingPaymentTable->setSelectionMode(QAbstractItemView::SingleSelection);
-        m_pendingPaymentTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        m_pendingPaymentTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        const QVector<UiKit::ColumnSpec> paymentSpecs = {
+            {0, 68, 10},
+            {1, 95, 14},
+            {2, 85, 12},
+            {3, 95, 14},
+            {4, 66, 8},
+            {5, 76, 10},
+            {6, 118, 16},
+            {7, 86, 16},
+        };
+        UiKit::configureTable(m_pendingPaymentTable, paymentSpecs, false);
         paymentLayout->addWidget(m_pendingPaymentTable);
         auto *webPayment = new QPushButton(QStringLiteral("确认付款"));
+        UiKit::setButtonVariant(webPayment, QStringLiteral("primary"));
         paymentLayout->addWidget(webPayment, 0, Qt::AlignRight);
         connect(webPayment, &QPushButton::clicked, this, &MainWindow::confirmWebRegistrationPayment);
         connect(m_pendingPaymentTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
@@ -208,7 +228,8 @@ void MainWindow::buildPrintTaskPage()
                     locateProofImage(item->data(Qt::UserRole).toString());
             } else confirmWebRegistrationPayment();
         });
-        m_taskListsTabs->insertTab(1, paymentPage, QStringLiteral("待付款列表"));
+        m_taskListsTabs->insertTab(1, paymentPage, QStringLiteral("待付款"));
+        m_changeRequestBadge = nullptr;
         midSplit->addWidget(m_taskListsTabs);
 
         // 右侧胸卡预览 (使用与胸卡制作页相同的版面方案 m_maker)
@@ -218,18 +239,19 @@ void MainWindow::buildPrintTaskPage()
         prevCol->setSpacing(4);
         m_taskPreviewLabel = new QLabel;
         m_taskPreviewLabel->setAlignment(Qt::AlignCenter);
-        m_taskPreviewLabel->setMinimumWidth(300);
-        m_taskPreviewLabel->setStyleSheet(QStringLiteral("QLabel { background-color: #444; color:#aaa; }"));
+        m_taskPreviewLabel->setMinimumWidth(260);
+        m_taskPreviewLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        UiKit::setRole(m_taskPreviewLabel, QStringLiteral("canvas"));
         m_taskPreviewLabel->setText(QStringLiteral("选中左侧任务行查看胸卡预览"));
         auto *prevScroll = new QScrollArea;
         prevScroll->setWidget(m_taskPreviewLabel);
-        prevScroll->setWidgetResizable(false);
+        prevScroll->setWidgetResizable(true);
         prevScroll->setAlignment(Qt::AlignCenter);
         prevCol->addWidget(prevScroll, 1);
         midSplit->addWidget(previewPanel);
         midSplit->setStretchFactor(0, 3);
         midSplit->setStretchFactor(1, 2);
-        midSplit->setSizes({720, 480});
+        midSplit->setSizes({820, 380});
 
         root->addWidget(midSplit, 1);
 
@@ -237,12 +259,14 @@ void MainWindow::buildPrintTaskPage()
         auto *taskActionsWidget = new QWidget;
         auto *btnRow = new QHBoxLayout(taskActionsWidget);
         btnRow->setContentsMargins(0, 0, 0, 0);
+        btnRow->setSpacing(6);
         m_printTasksBtn = new QPushButton(QStringLiteral("打印选中"));
-        m_printTasksBtn->setStyleSheet(QStringLiteral("font-weight:bold;color:#fff;background:#2f7cd6;padding:5px 20px;border-radius:3px;"));
+        UiKit::setButtonVariant(m_printTasksBtn, QStringLiteral("primary"));
         m_selAllBtn = new QPushButton(QStringLiteral("全选"));
         m_selNoneBtn = new QPushButton(QStringLiteral("取消全选"));
         m_markDoneBtn = new QPushButton(QStringLiteral("标记已完成"));
         m_delTaskBtn = new QPushButton(QStringLiteral("删除任务"));
+        UiKit::setButtonVariant(m_delTaskBtn, QStringLiteral("danger"));
         btnRow->addWidget(m_printTasksBtn);
         btnRow->addWidget(m_selAllBtn);
         btnRow->addWidget(m_selNoneBtn);
@@ -253,13 +277,12 @@ void MainWindow::buildPrintTaskPage()
 
         m_tabs->addTab(m_taskPage, QStringLiteral("打印任务"));
         m_tabIndexTask = m_tabs->indexOf(m_taskPage);
-        m_taskTabDot = new QLabel;
-        m_taskTabDot->setFixedSize(8, 8);
-        m_taskTabDot->setStyleSheet(QStringLiteral(
-            "QLabel{background:#e5484d;border-radius:4px;}"));
-        m_taskTabDot->setToolTip(QStringLiteral("有待处理的新任务"));
-        m_taskTabDot->hide();
-        m_tabs->tabBar()->setTabButton(m_tabIndexTask, QTabBar::RightSide, m_taskTabDot);
+        m_taskTabDot = nullptr;
+        for (QWidget *w : {static_cast<QWidget *>(m_slaveList),
+                           static_cast<QWidget *>(m_selAllBtn),
+                           static_cast<QWidget *>(m_selNoneBtn)}) {
+            UiKit::setTabStop(w, false);
+        }
 
         // --- 连接 ---
         connect(m_listenBtn, &QPushButton::clicked, this, &MainWindow::onListenToggled);
@@ -300,7 +323,8 @@ void MainWindow::buildPrintTaskPage()
                 [this, taskActionsWidget, previewPanel](int index) {
             taskActionsWidget->setVisible(index == 0);
             previewPanel->setVisible(index == 0);
-            if (index == 1) refreshChangeRequests();
+            if (index == 1) refreshPendingPayments();
+            else if (index == 2) refreshChangeRequests();
         });
         connect(m_taskTable, &QTableWidget::customContextMenuRequested,
                 this, &MainWindow::onTaskTableContextMenu);

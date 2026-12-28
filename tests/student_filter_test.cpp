@@ -41,6 +41,22 @@ int main(int argc, char **argv)
     if (!require(!studentMatchesKeyword(s, QStringLiteral("张"))
                      && studentMatchesKeyword(s, QStringLiteral("李 信息")),
                  "matching reflects edited fields")) return 1;
+    // Comma (English / Chinese) OR groups & regex support
+    if (!require(studentMatchesKeyword(s, QStringLiteral("王五, 李四"))
+                     && studentMatchesKeyword(s, QStringLiteral("王五，李四"))
+                     && !studentMatchesKeyword(s, QStringLiteral("王五, 赵六")),
+                 "comma splits OR groups for both ASCII and Chinese comma")) return 1;
+    if (!require(studentMatchesKeyword(s, QStringLiteral("^李"))
+                     && !studentMatchesKeyword(s, QStringLiteral("^四"))
+                     && studentMatchesKeyword(s, QStringLiteral("26(Computer|Math)"))
+                     && studentMatchesKeyword(s, QStringLiteral("/st-0+1/"))
+                     && containsAdvancedFilter(QStringLiteral("a,b"))
+                     && containsAdvancedFilter(QStringLiteral("a，b"))
+                     && containsAdvancedFilter(QStringLiteral("^张"))
+                     && !containsAdvancedFilter(QStringLiteral("张 信息"))
+                     && matchesAnyTag(QStringLiteral("26Computer1"), {QStringLiteral("^26Comp")})
+                     && !studentMatchesKeyword(s, QStringLiteral("[invalid-regex")),
+                 "regex matching and graceful invalid-regex fallback")) return 1;
     std::cout << "Student filter checks passed\n";
     return 0;
 }

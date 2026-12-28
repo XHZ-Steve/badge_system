@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "uikit.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -175,7 +176,7 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
         deviceCombo->addItem(device.description());
     top->addWidget(deviceCombo, 1);
     auto *stateLabel = new QLabel(QStringLiteral("正在启动摄像头…"));
-    stateLabel->setStyleSheet(QStringLiteral("color:#888;"));
+    UiKit::setTone(stateLabel, QStringLiteral("muted"));
     top->addWidget(stateLabel);
     layout->addLayout(top);
 
@@ -186,7 +187,7 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
     auto *photoPreview = new QLabel;
     photoPreview->setMinimumSize(720, 460);
     photoPreview->setAlignment(Qt::AlignCenter);
-    photoPreview->setStyleSheet(QStringLiteral("background:#161616;color:#aaa;"));
+    UiKit::setRole(photoPreview, QStringLiteral("canvas"));
     stack->addWidget(video);
     stack->addWidget(photoPreview);
     layout->addWidget(stack, 1);
@@ -205,15 +206,14 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
     captureButton->setStyleSheet(QStringLiteral(
         "QPushButton{color:white;font-size:15px;font-weight:700;"
         "border:6px solid rgba(255,255,255,225);border-radius:44px;"
-        "background:#2f7cd6;padding:0;}"
-        "QPushButton:hover{background:#438ee3;border-color:#ffffff;}"
-        "QPushButton:pressed{background:#1f66b5;border-width:9px;}"
+        "background:#007acc;padding:0;}"
+        "QPushButton:hover{background:#118ad8;border-color:#ffffff;}"
+        "QPushButton:pressed{background:#0062a3;border-width:9px;}"
         "QPushButton:disabled{color:rgba(255,255,255,165);background:#8997a6;"
         "border-color:rgba(255,255,255,110);}"));
     retryButton->setEnabled(false);
     useButton->setEnabled(false);
-    useButton->setStyleSheet(QStringLiteral(
-        "QPushButton{font-weight:bold;color:white;background:#2f7cd6;padding:6px 20px;border-radius:3px;}"));
+    UiKit::setButtonVariant(useButton, QStringLiteral("primary"));
     buttons->addWidget(retryButton);
     buttons->addStretch(1);
     buttons->addWidget(captureButton, 0, Qt::AlignCenter);
@@ -221,6 +221,7 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
     buttons->addWidget(cancelButton);
     buttons->addWidget(useButton);
     layout->addLayout(buttons);
+    UiKit::polishDialog(&dialog);
 
     QMediaCaptureSession session(&dialog);
     QImageCapture imageCapture(&dialog);

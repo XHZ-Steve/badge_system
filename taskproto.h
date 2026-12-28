@@ -20,6 +20,9 @@ constexpr int MAX_FACE_JPEG_BYTES = 256 * 1024;
 enum class Type {
     Hello,          // 从机→主机: 注册身份
     Welcome,        // 主机→从机: 注册成功
+    AuthPending,    // 主机→从机: 需要双端核对识别码
+    AuthConfirm,    // 从机→主机: 登记端已确认识别码
+    AuthRejected,   // 主机→从机: 管理端拒绝连接或超时
     SyncRequest,    // 从机→主机: 上线后同步本地任务状态
     SyncStatus,     // 主机→从机: 回复各任务在主机侧的状态
     GetClasses,     // 从机→主机: 请求班级列表
@@ -76,6 +79,9 @@ PrintTask taskFromJson(const QJsonObject &o);
 // ---- 报文构造器 ----
 QJsonObject makeHello(const QString &slaveId, const QString &slaveName, int proto);
 QJsonObject makeWelcome(int proto, const QString &serverTime);
+QJsonObject makeAuthPending(const QString &code, const QString &masterName);
+QJsonObject makeAuthConfirm(const QString &code);
+QJsonObject makeAuthRejected(const QString &reason);
 // tasks: {task_key, 本地状态} 列表 (从机本地全部记录)
 QJsonObject makeSyncRequest(const QVector<QPair<QString, QString>> &tasks);
 // updates: [{task_key,status,finished_at}]

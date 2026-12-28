@@ -1,4 +1,5 @@
 #include "badgepreviewwidgets.h"
+#include "uikit.h"
 
 #include <QFocusEvent>
 #include <QGraphicsOpacityEffect>
@@ -200,11 +201,15 @@ void BadgeZoomOverlay::setExpanded(bool expanded, bool animated)
     m_opacityAnimation->stop();
     const QPoint targetPos = expanded ? m_expandedPos : m_collapsedPos;
     const qreal targetOpacity = expanded ? 1.0 : 0.14;
-    if (!animated) {
+    const int posDur = UiKit::scaledDuration(280, 130);
+    const int opDur = UiKit::scaledDuration(240, 110);
+    if (!animated || posDur <= 0) {
         move(targetPos);
         m_opacity->setOpacity(targetOpacity);
         return;
     }
+    m_positionAnimation->setDuration(posDur);
+    m_opacityAnimation->setDuration(opDur);
     m_positionAnimation->setStartValue(startPos);
     m_positionAnimation->setEndValue(targetPos);
     m_opacityAnimation->setStartValue(startOpacity);

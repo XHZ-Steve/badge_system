@@ -1,6 +1,7 @@
 #include "dbmanager.h"
 #include "studentdialog.h"
 #include "combofilter.h"
+#include "uikit.h"
 
 #include <QComboBox>
 #include <QDialog>
@@ -37,7 +38,7 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
     auto *fl = new QFormLayout(dlg);
     auto *eCohort = new QLineEdit(s.cohort);
     if (!src)
-        eCohort->setPlaceholderText(QStringLiteral("留空时自动取班级开头两位数字"));
+        eCohort->setPlaceholderText(QStringLiteral("自动识别"));
 
     // 专业部: 下拉（从已有专业部选，支持输入过滤候选）
     auto *eDept = new QComboBox;
@@ -65,8 +66,8 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
     }
 
     auto *deptHint = new QLabel;
-    deptHint->setStyleSheet(QStringLiteral("color: gray; font-size: 11px;"));
-    deptHint->setText(QStringLiteral("提示: 选择班级后将自动匹配专业部"));
+    UiKit::setTone(deptHint, QStringLiteral("muted"));
+    deptHint->hide();
 
     auto *eName = new QLineEdit(s.name);
     auto *eGender = new QComboBox;
@@ -76,7 +77,7 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
     eBoarding->addItem(QStringLiteral("走读")); eBoarding->addItem(QStringLiteral("住宿"));
     if (s.boarding == QStringLiteral("住宿")) eBoarding->setCurrentIndex(1);
     auto *ePhoto = new QLineEdit(s.photoPath);
-    ePhoto->setPlaceholderText(QStringLiteral("可输入路径或点击右侧选择照片"));
+    ePhoto->setPlaceholderText(QStringLiteral("照片路径"));
     auto *btnPickPhoto = new QPushButton(QStringLiteral("选择照片…"));
     btnPickPhoto->setAutoDefault(false);
     auto *photoRow = new QWidget;
@@ -153,7 +154,12 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
         QString cls = newClass.trimmed();
         if (!src && eCohort->text().trimmed().isEmpty())
             eCohort->setText(inferredCohortFromClassName(cls));
-        if (cls.isEmpty()) { deptHint->setText(QStringLiteral("提示: 选择班级后将自动匹配专业部")); return; }
+        if (cls.isEmpty()) {
+            deptHint->clear();
+            UiKit::setTone(deptHint, QStringLiteral("muted"));
+            deptHint->hide();
+            return;
+        }
         QSqlQuery q(db.database());
         q.prepare(QStringLiteral("SELECT DISTINCT department FROM students WHERE class_name=? AND department<>''"));
         q.addBindValue(cls);
@@ -161,7 +167,8 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
         if (q.exec()) while (q.next()) depts << q.value(0).toString();
         if (depts.size() == 1) {
             deptHint->setText(QStringLiteral("已自动匹配专业部: %1").arg(depts[0]));
-            deptHint->setStyleSheet(QStringLiteral("color: green; font-size: 11px;"));
+            UiKit::setTone(deptHint, QStringLiteral("ok"));
+            deptHint->hide();
             if (eDept->currentText().trimmed() != depts[0]) {
                 int idx = eDept->findText(depts[0]);
                 eDept->blockSignals(true);
@@ -171,18 +178,19 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
             }
         } else if (depts.size() > 1) {
             deptHint->setText(QStringLiteral("该班级对应多个专业部: %1").arg(depts.join(QStringLiteral("、"))));
-            deptHint->setStyleSheet(QStringLiteral("color: orange; font-size: 11px;"));
+            UiKit::setTone(deptHint, QStringLiteral("warn"));
+            deptHint->show();
         } else {
             deptHint->setText(QStringLiteral("新班级: 请确认专业部填写正确"));
-            deptHint->setStyleSheet(QStringLiteral("color: blue; font-size: 11px;"));
+            UiKit::setTone(deptHint, QStringLiteral("accent"));
+            deptHint->show();
         }
     });
 
     auto *ok = new QPushButton(QStringLiteral("确定"));
     auto *cancel = new QPushButton(QStringLiteral("取消"));
-    auto *row = new QHBoxLayout;
-    row->addStretch(1); row->addWidget(cancel); row->addWidget(ok);
-    fl->addRow(row);
+    fl->addRow(UiKit::makeDialogFooter(ok, cancel));
+    UiKit::polishDialog(dlg);
 
     Student out;
     QObject::connect(ok, &QPushButton::clicked, dlg, [&]{

@@ -4,6 +4,7 @@
 #include "rosterimporter.h"
 #include "rosterstaging.h"
 #include "tablestatusdelegate.h"
+#include "uikit.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -81,7 +82,6 @@ void MainWindow::onImportRoster()
     auto *stagingTabs = new QTabWidget(&dialog);
     auto createStagingTable = [&]() {
         auto *table = new QTableWidget(stagingTabs);
-        preserveTableStatusOnSelection(table);
         table->setColumnCount(10);
         table->setHorizontalHeaderLabels({QStringLiteral("届数"), QStringLiteral("专业部"),
                                           QStringLiteral("班级"), QStringLiteral("姓名"),
@@ -90,10 +90,10 @@ void MainWindow::onImportRoster()
                                           QStringLiteral("补全来源"), QStringLiteral("更新时间")});
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-        const int widths[] = {62, 130, 130, 92, 54, 88, 150, 150, 150, 145};
-        for (int column = 0; column < 10; ++column) table->setColumnWidth(column, widths[column]);
+        UiKit::configureTable(table, {
+            {0, 48, 5}, {1, 86, 10}, {2, 90, 11}, {3, 66, 8}, {4, 44, 5},
+            {5, 66, 8}, {6, 92, 11}, {7, 92, 11}, {8, 92, 11}, {9, 108, 12}
+        });
         return table;
     };
     auto *pendingTable = createStagingTable();
@@ -111,6 +111,8 @@ void MainWindow::onImportRoster()
     auto *distributeButton = new QPushButton(QStringLiteral("将选中人员加入正式库"), &dialog);
     auto *distributeAllButton = new QPushButton(QStringLiteral("分发全部就绪人员"), &dialog);
     auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
+    UiKit::setButtonVariant(deleteButton, QStringLiteral("danger"));
+    UiKit::setButtonVariant(distributeAllButton, QStringLiteral("primary"));
     workflowButtons->addWidget(importButton);
     workflowButtons->addWidget(matchAccessButton);
     workflowButtons->addWidget(matchExcelButton);
@@ -123,6 +125,7 @@ void MainWindow::onImportRoster()
     buttons->addWidget(closeButton);
     layout->addLayout(workflowButtons);
     layout->addLayout(buttons);
+    UiKit::polishDialog(&dialog);
 
     auto reload = [&]() {
         const QVector<StagedRosterStudent> items = staging.all();
@@ -154,7 +157,7 @@ void MainWindow::onImportRoster()
         populate(readyTable, ready);
         stagingTabs->setTabText(0, QStringLiteral("待补全 %1").arg(pending.size()));
         stagingTabs->setTabText(1, QStringLiteral("待分发 %1").arg(ready.size()));
-        summary->setText(QStringLiteral("共暂存 %1 人 · 待补全 %2 人 · 待分发 %3 人。补全数据只进入待分发，由你确认后才写入正式人员库。")
+        summary->setText(QStringLiteral("暂存 %1 / 待补全 %2 / 待分发 %3")
                              .arg(items.size()).arg(pending.size()).arg(ready.size()));
         distributeButton->setEnabled(!ready.isEmpty());
         distributeAllButton->setEnabled(!ready.isEmpty());
@@ -236,11 +239,6 @@ void MainWindow::onImportRoster()
         selector.setWindowTitle(QStringLiteral("选择导入的届数与班级"));
         selector.resize(620, 620);
         auto *selectorLayout = new QVBoxLayout(&selector);
-        auto *selectorHint = new QLabel(
-            QStringLiteral("请选择本次需要导入的届数和班级。取消勾选届数会同时取消其全部班级。"),
-            &selector);
-        selectorHint->setWordWrap(true);
-        selectorLayout->addWidget(selectorHint);
         auto *tree = new QTreeWidget(&selector);
         tree->setHeaderLabels({QStringLiteral("届数 / 班级"), QStringLiteral("人数")});
         tree->setRootIsDecorated(true);
@@ -278,6 +276,7 @@ void MainWindow::onImportRoster()
         selectorButtons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
         selectorActions->addWidget(selectorButtons);
         selectorLayout->addLayout(selectorActions);
+        UiKit::polishDialog(&selector);
         auto setAllChecked = [tree](Qt::CheckState state) {
             QSignalBlocker blocker(tree);
             for (int i = 0; i < tree->topLevelItemCount(); ++i) {

@@ -1,6 +1,6 @@
 #define AppName "证好办人员信息管理系统"
 #define AppExeName "BadgeSystem.exe"
-#define AppVersion "2.0.1"
+#define AppVersion "3.0.0"
 #define AppPublisher "证好办项目组"
 
 #ifndef SourceDir

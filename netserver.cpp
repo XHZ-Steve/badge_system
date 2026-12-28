@@ -1,8 +1,39 @@
 #include "netserver.h"
+#include "networkaddresses.h"
 #include "taskproto.h"
 
 #include <QDateTime>
+#include <QHostAddress>
+#include <QHostInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QNetworkProxy>
+#include <QRandomGenerator>
+#include <QUuid>
+
+namespace {
+constexpr auto kMasterDiscoverProbe = "BADGE_MASTER_DISCOVER_V1";
+
+bool isLanOrLoopback(const QHostAddress &address)
+{
+    if (address.isLoopback()) return true;
+    bool ok = false;
+    const quint32 ip = address.toIPv4Address(&ok);
+    if (!ok) return false;
+    return (ip & 0xff000000U) == 0x0a000000U
+           || (ip & 0xfff00000U) == 0xac100000U
+           || (ip & 0xffff0000U) == 0xc0a80000U
+           || (ip & 0xffff0000U) == 0xa9fe0000U;
+}
+
+QString generateConfirmCode()
+{
+    const quint32 num = QRandomGenerator::global()->bounded(100000U, 1000000U);
+    return QStringLiteral("%1-%2")
+        .arg(num / 1000U, 3, 10, QLatin1Char('0'))
+        .arg(num % 1000U, 3, 10, QLatin1Char('0'));
+}
+} // namespace
 
 NetServer::NetServer(QObject *parent) : QObject(parent)
 {
@@ -15,7 +46,7 @@ NetServer::~NetServer()
     stop();
 }
 
-bool NetServer::start(quint16 port)
+bool NetServer::start(quint16 port, quint16 discoveryPort)
 {
     stop();
     m_server = new QTcpServer(this);
@@ -26,6 +57,17 @@ bool NetServer::start(quint16 port)
         m_server = nullptr;
         return false;
     }
+    if (discoveryPort > 0) {
+        m_discovery = new QUdpSocket(this);
+        if (m_discovery->bind(QHostAddress::AnyIPv4, discoveryPort,
+                              QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+            connect(m_discovery, &QUdpSocket::readyRead,
+                    this, &NetServer::onDiscoveryReadyRead);
+        } else {
+            m_discovery->deleteLater();
+            m_discovery = nullptr;
+        }
+    }
     m_pingTimer.start();
     return true;
 }
@@ -33,11 +75,21 @@ bool NetServer::start(quint16 port)
 void NetServer::stop()
 {
     m_pingTimer.stop();
+    if (m_discovery) {
+        m_discovery->close();
+        m_discovery->deleteLater();
+        m_discovery = nullptr;
+    }
     if (m_server) {
         m_server->close();
         m_server->deleteLater();
         m_server = nullptr;
     }
+    const auto pendingIds = m_pendingAuth.values();
+    m_pendingAuth.clear();
+    for (const PendingAuth &pending : pendingIds)
+        emit slaveConfirmationCanceled(pending.pendingId);
+
     // 断开所有从机连接
     const auto sockets = m_ids.keys();
     for (QTcpSocket *s : sockets) {
@@ -56,6 +108,73 @@ void NetServer::stop()
 bool NetServer::isListening() const
 {
     return m_server && m_server->isListening();
+}
+
+void NetServer::setRequireClientConfirmation(bool required)
+{
+    m_requireConfirm = required;
+}
+
+void NetServer::approvePendingSlave(const QString &pendingId)
+{
+    if (pendingId.isEmpty()) return;
+    for (auto it = m_pendingAuth.begin(); it != m_pendingAuth.end(); ++it) {
+        if (it.value().pendingId == pendingId) {
+            it.value().masterApproved = true;
+            QTcpSocket *s = it.key();
+            if (it.value().clientConfirmed)
+                finalizePendingSlave(s);
+            return;
+        }
+    }
+}
+
+void NetServer::rejectPendingSlave(const QString &pendingId, const QString &reason)
+{
+    if (pendingId.isEmpty()) return;
+    QTcpSocket *target = nullptr;
+    for (auto it = m_pendingAuth.constBegin(); it != m_pendingAuth.constEnd(); ++it) {
+        if (it.value().pendingId == pendingId) {
+            target = it.key();
+            break;
+        }
+    }
+    if (!target) return;
+    m_pendingAuth.remove(target);
+    const QString msg = reason.trimmed().isEmpty()
+        ? QStringLiteral("管理端已拒绝连接")
+        : reason.trimmed();
+    sendTo(target, TaskProto::makeAuthRejected(msg));
+    target->flush();
+    emit slaveConfirmationCanceled(pendingId);
+    dropSocket(target);
+}
+
+void NetServer::onDiscoveryReadyRead()
+{
+    while (m_discovery && m_discovery->hasPendingDatagrams()) {
+        QHostAddress sender;
+        quint16 senderPort = 0;
+        QByteArray request;
+        request.resize(int(m_discovery->pendingDatagramSize()));
+        m_discovery->readDatagram(request.data(), request.size(), &sender, &senderPort);
+        if (!isListening() || !isLanOrLoopback(sender)) continue;
+        if (request.trimmed() != kMasterDiscoverProbe) continue;
+
+        QJsonArray ips;
+        for (const QString &ip : localIpv4Addresses())
+            ips.append(ip);
+        const QJsonObject reply{
+            {QStringLiteral("type"), QStringLiteral("badge-master-announce")},
+            {QStringLiteral("proto"), TaskProto::PROTO_VERSION},
+            {QStringLiteral("name"), QHostInfo::localHostName()},
+            {QStringLiteral("port"), int(m_server->serverPort())},
+            {QStringLiteral("require_confirm"), m_requireConfirm},
+            {QStringLiteral("ips"), ips},
+        };
+        m_discovery->writeDatagram(QJsonDocument(reply).toJson(QJsonDocument::Compact),
+                                   sender, senderPort);
+    }
 }
 
 QStringList NetServer::connectedSlaveNames() const
@@ -153,6 +272,27 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
             return;
         }
 
+        if (m_requireConfirm) {
+            if (m_pendingAuth.contains(s)) {
+                sendTo(s, TaskProto::makeAuthPending(m_pendingAuth.value(s).code,
+                                                     QHostInfo::localHostName()));
+                s->flush();
+                return;
+            }
+            PendingAuth pending;
+            pending.pendingId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            pending.slaveId = id;
+            pending.slaveName = name;
+            pending.code = generateConfirmCode();
+            pending.createdAt = QDateTime::currentSecsSinceEpoch();
+            m_pendingAuth.insert(s, pending);
+            sendTo(s, TaskProto::makeAuthPending(pending.code, QHostInfo::localHostName()));
+            s->flush();
+            emit slaveConfirmationRequested(pending.pendingId, id, name,
+                                            s->peerAddress().toString(), pending.code);
+            return;
+        }
+
         // 同一 slaveId 旧连接仍在线: 顶掉旧连接
         QTcpSocket *old = m_byId.value(id, nullptr);
         if (old && old != s) dropSocket(old);
@@ -168,7 +308,18 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
         return;
     }
 
-    // 未注册连接只接受 hello
+    if (type == TaskProto::Type::AuthConfirm && m_pendingAuth.contains(s)) {
+        PendingAuth &pending = m_pendingAuth[s];
+        const QString code = msg.value(QStringLiteral("code")).toString().trimmed();
+        if (code != pending.code) return;
+        pending.clientConfirmed = true;
+        emit slaveConfirmationStateChanged(pending.pendingId, true);
+        if (pending.masterApproved)
+            finalizePendingSlave(s);
+        return;
+    }
+
+    // 未注册连接只接受 hello / auth_confirm
     QString id = m_ids.value(s);
     if (id.isEmpty()) return;
     if (type == TaskProto::Type::Pong) { // 仅刷新保活
@@ -178,15 +329,36 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
     emit messageReceived(id, msg);
 }
 
+void NetServer::finalizePendingSlave(QTcpSocket *s)
+{
+    if (!s || !m_pendingAuth.contains(s)) return;
+    const PendingAuth pending = m_pendingAuth.take(s);
+    QTcpSocket *old = m_byId.value(pending.slaveId, nullptr);
+    if (old && old != s) dropSocket(old);
+
+    m_ids.insert(s, pending.slaveId);
+    m_names.insert(s, pending.slaveName);
+    m_byId.insert(pending.slaveId, s);
+    sendTo(s, TaskProto::makeWelcome(TaskProto::PROTO_VERSION,
+                                     TaskProto::nowString()));
+    s->flush();
+    emit slaveConfirmationCanceled(pending.pendingId);
+    emit slaveConnected(pending.slaveId, pending.slaveName, s->peerAddress().toString());
+}
+
 void NetServer::onSocketDisconnected()
 {
     auto *s = qobject_cast<QTcpSocket*>(sender());
     if (!s) return;
+    const QString pendingId = m_pendingAuth.contains(s)
+        ? m_pendingAuth.take(s).pendingId : QString();
     QString id = m_ids.value(s);
     m_ids.remove(s);
     m_names.remove(s);
     m_connectedAt.remove(s);
     m_lastSeen.remove(s);
+    if (!pendingId.isEmpty())
+        emit slaveConfirmationCanceled(pendingId);
     if (!id.isEmpty() && m_byId.value(id) == s) {
         m_byId.remove(id);
         emit slaveDisconnected(id);
@@ -200,6 +372,13 @@ void NetServer::onPingTimer()
     const auto sockets = m_ids.keys();
     for (QTcpSocket *s : sockets) {
         if (!s) continue;
+        if (m_pendingAuth.contains(s)) {
+            const PendingAuth pending = m_pendingAuth.value(s);
+            if (now - pending.createdAt > 65) {
+                rejectPendingSlave(pending.pendingId, QStringLiteral("连接确认超时，已断开"));
+            }
+            continue;
+        }
         bool registered = !m_ids.value(s).isEmpty();
         qint64 born = m_connectedAt.value(s, now);
         qint64 seen = m_lastSeen.value(s, now);
@@ -216,11 +395,15 @@ void NetServer::onPingTimer()
 void NetServer::dropSocket(QTcpSocket *s)
 {
     if (!s) return;
+    const QString pendingId = m_pendingAuth.contains(s)
+        ? m_pendingAuth.take(s).pendingId : QString();
     QString id = m_ids.value(s);
     m_ids.remove(s);
     m_names.remove(s);
     m_connectedAt.remove(s);
     m_lastSeen.remove(s);
+    if (!pendingId.isEmpty())
+        emit slaveConfirmationCanceled(pendingId);
     if (!id.isEmpty() && m_byId.value(id) == s) {
         m_byId.remove(id);
         emit slaveDisconnected(id);

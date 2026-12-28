@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#include "uikit.h"
+#include "commandpalette.h"
+#include "operationlogview.h"
 #include "tasktableutils.h"
 #include "studenttableutils.h"
 #include "studentimport.h"
@@ -51,7 +54,6 @@
 #include <QDir>
 #include <QMessageBox>
 #include <QDateTime>
-#include <QInputDialog>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSplitter>
@@ -188,7 +190,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_statusResetTimer.setInterval(3000);
     connect(&m_statusResetTimer, &QTimer::timeout, this, &MainWindow::updateTabStatus);
     resize(1240, 780);
-    setWindowTitle(QStringLiteral("人员管理与胸卡制作 v2.4"));
+    setWindowTitle(QStringLiteral("证好办"));
     m_startedFromAutoStart = QCoreApplication::arguments().contains(QStringLiteral("--autostart"));
 
     loadSettings(); // 先读取设置, 供角色对话框/设置页回显
@@ -196,7 +198,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     const bool uiPreview = qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH");
     m_instanceGuardEnabled = !uiPreview;
     if (uiPreview) {
-        m_databaseDir = QFileInfo(qEnvironmentVariable("BADGE_UI_PREVIEW_PATH")).absolutePath();
+        if (qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_WIDE"))
+            resize(1480, 820);
+        const QString previewDbDir = qEnvironmentVariable("BADGE_UI_PREVIEW_DB_DIR").trimmed();
+        m_databaseDir = previewDbDir.isEmpty()
+            ? QFileInfo(qEnvironmentVariable("BADGE_UI_PREVIEW_PATH")).absolutePath()
+            : previewDbDir;
         m_role = qEnvironmentVariable("BADGE_UI_PREVIEW_ROLE").compare(
                      QStringLiteral("management"), Qt::CaseInsensitive) == 0 ? 0 : 1;
         m_themeMode = qEnvironmentVariable("BADGE_UI_PREVIEW_THEME").compare(
@@ -206,6 +213,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             : 0;
         m_slaveHost.clear(); // UI 截图不对局域网主机发起连接
     }
+
+    // 启动角色选择弹窗之前先应用已保存的主题，保证启动框与设置主题一致。
+    applyTheme(m_themeMode);
 
     bool masterAvailable = true;
     bool registrationAvailable = true;
@@ -292,9 +302,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         QFile f(logPath);
         if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QStringList all = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
-            int start = qMax(0, all.size() - 5000);
-            for (int i = start; i < all.size(); ++i)
-                m_logEdit->appendPlainText(all[i]);
+            m_logView->setLines(all);
         }
     }
 
@@ -319,7 +327,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     restoreWorkingLayout();
 
-    // 应用已保存的外观设置 (主题 + Windows 窗口背景)
+    // 应用已保存的外观设置 (动画预设 + 主题 + Windows 窗口背景)
+    UiKit::setAnimationLevel(static_cast<UiKit::AnimationLevel>(m_animationLevel));
     applyTheme(m_themeMode);
     applyWindowBackdrop(m_backdropType);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_THEME_SWITCH")) {
@@ -331,6 +340,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     // 主从机角色: Tab 可见性 + 网络启停 + 角色相关刷新 (内部会 saveSettings)
     applyRole(m_role);
     if (!uiPreview) {
+        setupSharedAppearanceSync();
         setupSystemTray();
         if (m_startedFromAutoStart && m_trayEnabled && m_trayIcon && m_trayIcon->isVisible())
             QTimer::singleShot(0, this, &QWidget::hide);
@@ -342,6 +352,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         m_tabs->setCurrentIndex(1);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_TASK") && m_tabIndexTask >= 0)
         m_tabs->setCurrentIndex(m_tabIndexTask);
+    if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_LOG") && m_logView)
+        m_tabs->setCurrentWidget(m_logView);
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_CHANGE_REQUESTS")
         && m_tabIndexTask >= 0 && m_taskListsTabs) {
         m_tabs->setCurrentIndex(m_tabIndexTask);
@@ -417,6 +429,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         populateRegSuggestionList();
         m_regSuggestionList->setCurrentRow(0);
         m_regSearchHint->setText(QStringLiteral("找到 3 个候选  ·  ↑↓ 选择，Enter 确认，Esc 关闭"));
+        m_regSearchHint->setVisible(true);
         QTimer::singleShot(0, this, &MainWindow::showRegSuggestions);
     }
     if (uiPreview && qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_REG_PROOF")
@@ -482,7 +495,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
         hide();
         e->ignore();
         if (!m_trayHintShown) {
-            m_trayIcon->showMessage(QStringLiteral("人员管理与胸卡制作"),
+            m_trayIcon->showMessage(QStringLiteral("证好办"),
                                     QStringLiteral("程序仍在后台运行，可从系统托盘恢复或退出。"),
                                     QSystemTrayIcon::Information, 3000);
             m_trayHintShown = true;
@@ -501,22 +514,35 @@ void MainWindow::closeEvent(QCloseEvent *e)
     QMainWindow::closeEvent(e);
 }
 
+void MainWindow::updateRegistrationFullscreenButton()
+{
+    if (!m_regFullscreenBtn) return;
+    const bool dark = UiKit::isDarkPalette(this);
+    const bool fs = isFullScreen();
+    const QString iconPath = fs
+        ? (dark ? QStringLiteral(":/resources/ui/minimize-dark.svg")
+                : QStringLiteral(":/resources/ui/minimize-light.svg"))
+        : (dark ? QStringLiteral(":/resources/ui/maximize-dark.svg")
+                : QStringLiteral(":/resources/ui/maximize-light.svg"));
+    m_regFullscreenBtn->setIcon(QIcon(iconPath));
+    m_regFullscreenBtn->setText(QString());
+    m_regFullscreenBtn->setToolTip(fs ? QStringLiteral("退出全屏 (Esc)")
+                                      : QStringLiteral("全屏登记 (F11)"));
+}
+
 void MainWindow::keyPressEvent(QKeyEvent *e)
 {
     if (e->key() == Qt::Key_F11 && m_role == 1 && m_tabs
         && m_tabs->currentIndex() == m_tabIndexReg) {
         if (isFullScreen()) showNormal();
         else showFullScreen();
-        if (m_regFullscreenBtn)
-            m_regFullscreenBtn->setText(isFullScreen()
-                ? QStringLiteral("退出全屏  Esc") : QStringLiteral("全屏登记  F11"));
+        updateRegistrationFullscreenButton();
         e->accept();
         return;
     }
     if (e->key() == Qt::Key_Escape && isFullScreen()) {
         showNormal();
-        if (m_regFullscreenBtn)
-            m_regFullscreenBtn->setText(QStringLiteral("全屏登记  F11"));
+        updateRegistrationFullscreenButton();
         e->accept();
         return;
     }
@@ -530,6 +556,27 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
 //  - 右键: 只触发右键菜单, 不改变任何选择状态。
 bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
 {
+    // Ctrl+Tab / Ctrl+Shift+Tab 循环切换可见标签页
+    if (ev->type() == QEvent::KeyPress && m_tabs && isActiveWindow()) {
+        auto *ke = static_cast<QKeyEvent *>(ev);
+        const bool isTab = (ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab);
+        if (isTab && ke->modifiers().testFlag(Qt::ControlModifier)) {
+            QVector<int> visible;
+            for (int i = 0; i < m_tabs->count(); ++i) {
+                if (m_tabs->isTabVisible(i)) visible.append(i);
+            }
+            if (visible.size() > 1) {
+                const int curPos = visible.indexOf(m_tabs->currentIndex());
+                const bool backwards = (ke->key() == Qt::Key_Backtab)
+                                       || ke->modifiers().testFlag(Qt::ShiftModifier);
+                const int nextPos = curPos < 0 ? 0
+                    : (curPos + (backwards ? -1 : 1) + visible.size()) % visible.size();
+                m_tabs->setCurrentIndex(visible.at(nextPos));
+                return true;
+            }
+        }
+    }
+
     // 从机姓名候选浮层: 输入框始终保留用户原文,只在确认时回填纯姓名。
     // 不再依赖 QCompleter 的私有槽和代理模型索引映射。
     if (obj == m_regNameEdit && ev->type() == QEvent::FocusOut) {
@@ -680,7 +727,88 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             int row = t->rowAt(me->pos().y());
             int col = t->columnAt(me->pos().x());
             if (row >= 0) {
-                if (me->button() == Qt::LeftButton && col == 0) {
+                if (me->button() == Qt::LeftButton && t == m_table) {
+                    if (col == 0) {
+                        const Qt::KeyboardModifiers mods = me->modifiers();
+                        if (mods.testFlag(Qt::ShiftModifier)) {
+                            const int anchor = (m_personCheckAnchorRow >= 0 && m_personCheckAnchorRow < m_table->rowCount())
+                                ? m_personCheckAnchorRow
+                                : (m_table->currentRow() >= 0 ? m_table->currentRow() : row);
+                            const int lo = qMin(anchor, row);
+                            const int hi = qMax(anchor, row);
+                            const bool keepOthers = mods.testFlag(Qt::ControlModifier);
+                            {
+                                QSignalBlocker blocker(m_table);
+                                for (int r = 0; r < m_table->rowCount(); ++r) {
+                                    auto *it = m_table->item(r, 0);
+                                    if (!it) continue;
+                                    if (r >= lo && r <= hi)
+                                        it->setCheckState(Qt::Checked);
+                                    else if (!keepOthers)
+                                        it->setCheckState(Qt::Unchecked);
+                                }
+                            }
+                            if (m_personCheckAnchorRow < 0)
+                                m_personCheckAnchorRow = anchor;
+                        } else if (mods.testFlag(Qt::ControlModifier)) {
+                            m_dragCheckBaseline.resize(m_table->rowCount());
+                            for (int r = 0; r < m_table->rowCount(); ++r) {
+                                auto *it = m_table->item(r, 0);
+                                m_dragCheckBaseline[r] = it ? it->checkState() : Qt::Unchecked;
+                            }
+                            m_dragCheckTargetState = (m_dragCheckBaseline[row] == Qt::Checked)
+                                ? Qt::Unchecked : Qt::Checked;
+                            {
+                                QSignalBlocker blocker(m_table);
+                                if (auto *it = m_table->item(row, 0))
+                                    it->setCheckState(m_dragCheckTargetState);
+                            }
+                            m_personCheckAnchorRow = row;
+                            m_dragCheckActive = true;
+                            m_dragCheckTable = m_table;
+                            m_dragCheckStartRow = row;
+                            m_dragCheckLastRow = row;
+                            m_dragCheckPrevDir = 0;
+                            m_dragCheckPreserveBaseline = true;
+                        } else {
+                            int checkedCount = 0;
+                            bool wasChecked = false;
+                            for (int r = 0; r < m_table->rowCount(); ++r) {
+                                auto *it = m_table->item(r, 0);
+                                if (it && it->checkState() == Qt::Checked) {
+                                    ++checkedCount;
+                                    if (r == row) wasChecked = true;
+                                }
+                            }
+                            {
+                                QSignalBlocker blocker(m_table);
+                                if (checkedCount == 1 && wasChecked) {
+                                    if (auto *it = m_table->item(row, 0))
+                                        it->setCheckState(Qt::Unchecked);
+                                } else {
+                                    for (int r = 0; r < m_table->rowCount(); ++r) {
+                                        if (auto *it = m_table->item(r, 0))
+                                            it->setCheckState(r == row ? Qt::Checked : Qt::Unchecked);
+                                    }
+                                }
+                            }
+                            m_personCheckAnchorRow = row;
+                            m_dragCheckActive = true;
+                            m_dragCheckTable = m_table;
+                            m_dragCheckStartRow = row;
+                            m_dragCheckLastRow = row;
+                            m_dragCheckPrevDir = 0;
+                            m_dragCheckPreserveBaseline = false;
+                            m_dragCheckTargetState = Qt::Checked;
+                            m_dragCheckBaseline.clear();
+                        }
+                        m_table->setCurrentCell(row, 0);
+                        updateTabStatus();
+                        return true;
+                    } else if (!me->modifiers().testFlag(Qt::ShiftModifier)) {
+                        m_personCheckAnchorRow = row;
+                    }
+                } else if (me->button() == Qt::LeftButton && col == 0) {
                     // 仅起点在勾选列时启动滑动切换
                     m_dragCheckActive = true;
                     m_dragCheckTable = t;
@@ -698,6 +826,32 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
             if (m_dragCheckActive && obj == m_dragCheckTable->viewport()) {
                 auto *me = static_cast<QMouseEvent*>(ev);
                 int row = t->rowAt(me->pos().y());
+                if (m_dragCheckTable == m_table) {
+                    if (row >= 0 && row != m_dragCheckLastRow) {
+                        const int lo = qMin(m_dragCheckStartRow, row);
+                        const int hi = qMax(m_dragCheckStartRow, row);
+                        {
+                            QSignalBlocker blocker(m_table);
+                            if (m_dragCheckPreserveBaseline) {
+                                for (int r = 0; r < m_table->rowCount(); ++r) {
+                                    if (auto *it = m_table->item(r, 0)) {
+                                        const Qt::CheckState base = (r < m_dragCheckBaseline.size())
+                                            ? m_dragCheckBaseline[r] : Qt::Unchecked;
+                                        it->setCheckState((r >= lo && r <= hi) ? m_dragCheckTargetState : base);
+                                    }
+                                }
+                            } else {
+                                for (int r = 0; r < m_table->rowCount(); ++r) {
+                                    if (auto *it = m_table->item(r, 0))
+                                        it->setCheckState((r >= lo && r <= hi) ? Qt::Checked : Qt::Unchecked);
+                                }
+                            }
+                        }
+                        m_dragCheckLastRow = row;
+                        updateTabStatus();
+                    }
+                    return true;
+                }
                 if (row >= 0 && row != m_dragCheckLastRow) {
                     // 首次真正移动: 切换起点(起点是滑过的第一个元素)
                     if (m_dragCheckLastRow == m_dragCheckStartRow)
@@ -725,6 +879,8 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
                 m_dragCheckActive = false;
                 m_dragCheckTable = nullptr;
                 m_dragCheckPrevDir = 0;
+                m_dragCheckPreserveBaseline = false;
+                m_dragCheckBaseline.clear();
             }
             break;
         }
@@ -739,14 +895,14 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
 
 void MainWindow::logOperation(const QString &op, const QString &detail)
 {
-    if (!m_logEdit) return;
+    if (!m_logView) return;
     QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     QString line;
     if (detail.isEmpty())
         line = QStringLiteral("[%1] %2").arg(time, op);
     else
         line = QStringLiteral("[%1] %2 - %3").arg(time, op, detail);
-    m_logEdit->appendPlainText(line);
+    m_logView->appendLine(line);
 
     // 持久化到文件 (追加模式)
     QString docDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
@@ -787,16 +943,17 @@ void MainWindow::updateTabStatus()
         for (const auto &t : tasks)
             if (t.status == QStringLiteral("待打印")) ++pending;
             else if (t.status == QStringLiteral("待付款")) ++unpaid;
-        statusBar()->showMessage(QStringLiteral("待制作 %1 条 · 待付款 %2 条").arg(pending).arg(unpaid));
+        statusBar()->showMessage(QStringLiteral("待制作 %1  待付款 %2").arg(pending).arg(unpaid));
     } else if (idx == m_tabIndexReg) {
         statusBar()->showMessage(QStringLiteral("登记"));
     } else if (idx == m_tabIndexRegRecords) {
         statusBar()->showMessage(QStringLiteral("登记记录"));
     } else if (idx == m_tabIndexSettings) {
         statusBar()->showMessage(QStringLiteral("设置"));
-    } else if (m_tabs && m_tabs->widget(idx) == m_logEdit) {
+    } else if (m_tabs && m_tabs->widget(idx) == m_logView) {
         statusBar()->showMessage(QStringLiteral("操作日志"));
     }
+    updateStatusBarItems();
 }
 
 // 临时提示: 显示 msg, 3 秒后自动恢复当前页常驻信息
@@ -819,6 +976,7 @@ void MainWindow::buildUi()
     // 自己绘制实色背景，否则亮暗主题切换后会露出上一帧的白色后备缓冲。
     m_tabs->setAttribute(Qt::WA_StyledBackground, true);
     setCentralWidget(m_tabs);
+    UiKit::installAnimatedTabWidget(m_tabs);
     buildPersonnelPage();
 
     buildBadgePage();
@@ -829,10 +987,8 @@ void MainWindow::buildUi()
 
     // ======================= TAB5 操作日志 =======================
     {
-        m_logEdit = new QPlainTextEdit;
-        m_logEdit->setReadOnly(true);
-        m_logEdit->setMaximumBlockCount(5000);
-        m_tabs->addTab(m_logEdit, QStringLiteral("操作日志"));
+        m_logView = new OperationLogView;
+        m_tabs->addTab(m_logView, QStringLiteral("操作日志"));
     }
 
     buildSettingsPage();
@@ -886,11 +1042,15 @@ void MainWindow::buildUi()
                    requireManagement([this] { onEdit(); }));
     makeMenuAction(editMenu, QStringLiteral("删除勾选人员…"), QKeySequence::Delete,
                    requireManagement([this] { onDelete(); }));
-    makeMenuAction(editMenu, QStringLiteral("自动化批量删除…"),
+    makeMenuAction(editMenu, QStringLiteral("批量删除…"),
                    QKeySequence(QStringLiteral("Ctrl+Shift+Delete")),
                    requireManagement([this] { onBatchDelete(); }));
 
     QMenu *viewAppMenu = appMenuBar->addMenu(QStringLiteral("视图"));
+    makeMenuAction(viewAppMenu, QStringLiteral("命令面板…"),
+                   QKeySequence(QStringLiteral("Ctrl+Shift+P")),
+                   [this] { if (m_commandPalette) m_commandPalette->togglePalette(); });
+    viewAppMenu->addSeparator();
     makeMenuAction(viewAppMenu, QStringLiteral("刷新当前数据"), QKeySequence::Refresh,
                    requireManagement([this] {
                        m_reportDataRefresh = true;
@@ -902,6 +1062,13 @@ void MainWindow::buildUi()
         if (m_tabs->currentIndex() == 0 && m_searchEdit) m_searchEdit->setFocus();
         else if (m_tabs->currentIndex() == 1 && m_badgeSearchEdit) m_badgeSearchEdit->setFocus();
         else if (m_tabs->currentIndex() == m_tabIndexTask && m_taskSearchEdit) m_taskSearchEdit->setFocus();
+        else if (m_tabs->currentWidget() == m_logView && m_logView) m_logView->focusSearch();
+        else if (m_tabs->currentIndex() == m_tabIndexSettings && m_settingsSearchEdit) {
+            if (auto *host = findChild<QWidget *>(QStringLiteral("settingsSearchHost")))
+                host->setMaximumHeight(42);
+            m_settingsSearchEdit->setFocus();
+            m_settingsSearchEdit->selectAll();
+        }
     });
     viewAppMenu->addSeparator();
     const auto showTab = [this](int index) {
@@ -937,25 +1104,76 @@ void MainWindow::buildUi()
                    requireManagement([this] { onRestorePoints(); }));
 
     QMenu *toolsMenu = appMenuBar->addMenu(QStringLiteral("工具"));
-    makeMenuAction(toolsMenu, QStringLiteral("制作已勾选人员胸卡"),
+    makeMenuAction(toolsMenu, QStringLiteral("制作胸卡"),
                    QKeySequence(QStringLiteral("Ctrl+M")),
                    requireManagement([this] { onMakeBadge(); }));
     makeMenuAction(toolsMenu, QStringLiteral("设置…"), QKeySequence(QStringLiteral("Ctrl+,")),
                    [this] { m_tabs->setCurrentIndex(m_tabs->count() - 1); });
 
     QMenu *helpMenu = appMenuBar->addMenu(QStringLiteral("帮助"));
+    m_managementMenus = {fileMenu, editMenu, viewAppMenu, dataMenu, toolsMenu};
     makeMenuAction(helpMenu, QStringLiteral("快捷键说明"), {}, [this] {
-        QMessageBox::information(this, QStringLiteral("快捷键说明"),
-            QStringLiteral("Ctrl+Z  撤销最近本地操作\nCtrl+Y  重做最近本地操作\n"
-                           "Ctrl+Shift+I / Ctrl+Shift+E  导入 / 导出 Excel\n"
-                           "Ctrl+N / Ctrl+E / Delete  添加 / 编辑 / 删除\n"
-                           "F5  刷新数据\nCtrl+F  聚焦当前页面搜索框\n"
-                           "Ctrl+1～4  切换主要工作区\nCtrl+,  打开设置"));
+        const QString text = (m_role == 0)
+            ? QStringLiteral("Ctrl+Shift+P / F1  打开命令面板\n"
+                             "Ctrl+Z  撤销最近本地操作\nCtrl+Y  重做最近本地操作\n"
+                             "Ctrl+Shift+I / Ctrl+Shift+E  导入 / 导出 Excel\n"
+                             "Ctrl+N / Ctrl+E / Delete  添加 / 编辑 / 删除\n"
+                             "F5  刷新数据\nCtrl+F  聚焦当前页面搜索框\n"
+                             "Ctrl+1～4  切换主要工作区\nCtrl+,  打开设置")
+            : QStringLiteral("F11 / Esc  进入 / 退出全屏登记\n"
+                             "Ctrl+Shift+P / F1  打开命令面板\n"
+                             "Ctrl+F  聚焦搜索框\n"
+                             "Ctrl+,  打开设置");
+        QMessageBox::information(this, QStringLiteral("快捷键说明"), text);
     });
     makeMenuAction(helpMenu, QStringLiteral("关于"), {}, [this] {
-        QMessageBox::about(this, QStringLiteral("关于胸卡业务系统"),
-                           QStringLiteral("胸卡业务系统\n管理端与登记端一体化工具"));
+        QMessageBox::about(this, QStringLiteral("关于 证好办"),
+                           QStringLiteral("证好办人员信息管理系统 v3.0.0\n\n"
+                                          "开源许可证：GNU General Public License v3.0 (GPL-3.0)\n"
+                                          "本软件完全开源免费，任何人可依据 GPL-3.0 协议免费使用，反对私自闭源行为。"));
     });
+
+    // 命令面板（Ctrl+Shift+P 由视图菜单动作绑定，F1 通过 QShortcut 绑定）
+    m_commandPalette = new CommandPalette(this);
+    registerCommands();
+    auto *f1PaletteShortcut = new QShortcut(QKeySequence(Qt::Key_F1), this);
+    f1PaletteShortcut->setContext(Qt::ApplicationShortcut);
+    connect(f1PaletteShortcut, &QShortcut::activated, m_commandPalette, &CommandPalette::togglePalette);
+
+    // VSCode 风格右侧常驻状态栏按钮
+    statusBar()->setContentsMargins(0, 0, 0, 0);
+    auto makeStatusButton = [this](const QString &text, const QString &tooltip) {
+        auto *btn = new QToolButton(statusBar());
+        btn->setText(text);
+        btn->setToolTip(tooltip);
+        btn->setAutoRaise(true);
+        btn->setFixedHeight(20);
+        btn->setCursor(Qt::PointingHandCursor);
+        UiKit::setRole(btn, QStringLiteral("statusButton"));
+        statusBar()->addPermanentWidget(btn);
+        return btn;
+    };
+    m_statusNetBtn = makeStatusButton(QString(), QString());
+    connect(m_statusNetBtn, &QToolButton::clicked, this, [this] {
+        if (m_role == 0) {
+            onListenToggled();
+        } else if (m_tabs && m_tabIndexSettings >= 0) {
+            m_tabs->setCurrentIndex(m_tabIndexSettings);
+        }
+    });
+    m_statusRoleBtn = makeStatusButton(QString(), QStringLiteral("点击前往设置切换角色"));
+    connect(m_statusRoleBtn, &QToolButton::clicked, this, [this] {
+        if (m_tabs && m_tabIndexSettings >= 0)
+            m_tabs->setCurrentIndex(m_tabIndexSettings);
+    });
+    m_statusCmdBtn = makeStatusButton(QStringLiteral("命令面板 Ctrl+Shift+P"),
+                                      QStringLiteral("打开命令面板 (Ctrl+Shift+P 或 F1)"));
+    connect(m_statusCmdBtn, &QToolButton::clicked, this, [this] {
+        if (m_commandPalette) m_commandPalette->togglePalette();
+    });
+    updateStatusBarItems();
+    UiKit::optimizeTabChain(this);
+    if (qApp) qApp->installEventFilter(this);
 
     // Tab 切换时: 离开设置页先处理未保存修改，再刷新目标页。
     m_lastTabIndex = m_tabs->currentIndex();
@@ -971,10 +1189,168 @@ void MainWindow::buildUi()
         m_lastTabIndex = index;
         if (index == 1) refreshBadgeList();
         if (index == m_tabIndexTask) updateTaskPreview();
+        if (m_tabs->widget(index) == m_logView && m_logView)
+            QTimer::singleShot(0, m_logView, &OperationLogView::playEnterAnimation);
         m_tabs->update();
         QTimer::singleShot(0, this, [this]{ m_tabs->update(); update(); });
         updateTabStatus();
     });
+}
+
+void MainWindow::updateStatusBarItems()
+{
+    if (m_statusNetBtn) {
+        if (m_role == 0) {
+            const bool listening = m_netServer && m_netServer->isListening();
+            m_statusNetBtn->setText(listening
+                ? QStringLiteral("● 监听中 :%1").arg(m_masterPort)
+                : QStringLiteral("○ 未监听"));
+            m_statusNetBtn->setToolTip(listening
+                ? QStringLiteral("点击停止监听")
+                : QStringLiteral("点击开始监听"));
+        } else {
+            const bool up = m_netClient && m_netClient->isReady();
+            const bool connecting = m_netClient
+                && (m_netClient->isConnecting() || m_netClient->isReconnectScheduled());
+            if (up) {
+                m_statusNetBtn->setText(QStringLiteral("● 已连接 %1:%2").arg(m_slaveHost).arg(m_slavePort));
+            } else if (connecting) {
+                m_statusNetBtn->setText(QStringLiteral("◌ 连接中…"));
+            } else {
+                m_statusNetBtn->setText(QStringLiteral("○ 未连接"));
+            }
+            m_statusNetBtn->setToolTip(QStringLiteral("点击前往设置管理连接"));
+        }
+    }
+    if (m_statusRoleBtn) {
+        m_statusRoleBtn->setText(m_role == 0 ? QStringLiteral("管理端") : QStringLiteral("登记端"));
+    }
+}
+
+void MainWindow::registerCommands()
+{
+    if (!m_commandPalette) return;
+
+    const auto isMaster = [this] { return m_role == 0; };
+    const auto isSlave = [this] { return m_role == 1; };
+    const auto always = [] { return true; };
+    const auto switchTab = [this](int index) {
+        if (m_tabs && index >= 0 && index < m_tabs->count() && m_tabs->isTabVisible(index))
+            m_tabs->setCurrentIndex(index);
+    };
+    const auto applyThemeMode = [this](int mode) {
+        m_themeMode = mode;
+        if (m_themeCombo) {
+            const int idx = m_themeCombo->findData(mode);
+            if (idx >= 0) m_themeCombo->setCurrentIndex(idx);
+        }
+        applyTheme(mode);
+        applyWindowBackdrop(m_backdropType);
+        saveSettings();
+    };
+
+    QVector<CommandEntry> commands;
+    // 导航
+    commands.append({QStringLiteral("导航"), QStringLiteral("人员管理"), QStringLiteral("Ctrl+1"),
+                     QStringLiteral("personnel renyuan"), isMaster, [switchTab] { switchTab(0); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("胸卡制作"), QStringLiteral("Ctrl+2"),
+                     QStringLiteral("badge xiongka"), isMaster, [switchTab] { switchTab(1); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("打印任务"), QStringLiteral("Ctrl+3"),
+                     QStringLiteral("task print dayin"), isMaster, [this, switchTab] { switchTab(m_tabIndexTask); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("登记"), QString(),
+                     QStringLiteral("register dengji"), isSlave, [this, switchTab] { switchTab(m_tabIndexReg); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("登记记录"), QString(),
+                     QStringLiteral("records jilu"), isSlave, [this, switchTab] { switchTab(m_tabIndexRegRecords); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("操作日志"), QStringLiteral("Ctrl+4"),
+                     QStringLiteral("log rizhi"), always, [switchTab] { switchTab(4); }});
+    commands.append({QStringLiteral("导航"), QStringLiteral("设置"), QStringLiteral("Ctrl+,"),
+                     QStringLiteral("settings shezhi"), always, [this, switchTab] { switchTab(m_tabIndexSettings); }});
+
+    // 人员
+    commands.append({QStringLiteral("人员"), QStringLiteral("添加人员"), QStringLiteral("Ctrl+N"),
+                     QStringLiteral("add tianjia"), isMaster, [this] { onAdd(); }});
+    commands.append({QStringLiteral("人员"), QStringLiteral("编辑当前人员"), QStringLiteral("Ctrl+E"),
+                     QStringLiteral("edit bianji"), isMaster, [this] { onEdit(); }});
+    commands.append({QStringLiteral("人员"), QStringLiteral("删除勾选人员"), QStringLiteral("Delete"),
+                     QStringLiteral("delete shanchu"), isMaster, [this] { onDelete(); }});
+    commands.append({QStringLiteral("人员"), QStringLiteral("批量删除"), QStringLiteral("Ctrl+Shift+Delete"),
+                     QStringLiteral("batch delete piliang"), isMaster, [this] { onBatchDelete(); }});
+    commands.append({QStringLiteral("人员"), QStringLiteral("自定义排序"), QString(),
+                     QStringLiteral("sort paixu"), isMaster, [this] { onCustomSort(); }});
+    commands.append({QStringLiteral("人员"), QStringLiteral("人员还原点"), QStringLiteral("Ctrl+Alt+Z"),
+                     QStringLiteral("restore history huanyuan"), isMaster, [this] { onRestorePoints(); }});
+
+    // 数据
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入 Excel"), QStringLiteral("Ctrl+Shift+I"),
+                     QStringLiteral("import excel daoru"), isMaster, [this] { onImport(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导出 Excel"), QStringLiteral("Ctrl+Shift+E"),
+                     QStringLiteral("export excel daochu"), isMaster, [this] { onExportExcel(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入门禁数据"), QString(),
+                     QStringLiteral("access control menjin"), isMaster, [this] { onImportAccessControl(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入花名册"), QString(),
+                     QStringLiteral("roster huamingce"), isMaster, [this] { onImportRoster(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入并匹配图片"), QString(),
+                     QStringLiteral("photo image tupian"), isMaster, [this] { onImportPhotos(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导出标准图片包"), QString(),
+                     QStringLiteral("export photo tupianbao"), isMaster, [this] { onExportPhotoPackage(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("生成导入模板"), QStringLiteral("Ctrl+Shift+T"),
+                     QStringLiteral("template moban"), isMaster, [this] { onGenerateTemplate(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入数据库"), QString(),
+                     QStringLiteral("import db shujuku"), isMaster, [this] { onImportDb(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导出数据库"), QString(),
+                     QStringLiteral("export db shujuku"), isMaster, [this] { onExportDb(); }});
+
+    // 胸卡/任务
+    commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("制作胸卡"), QStringLiteral("Ctrl+M"),
+                     QStringLiteral("make badge zhizuo"), isMaster, [this] { onMakeBadge(); }});
+    commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("导出选中胸卡"), QString(),
+                     QStringLiteral("export badge daochu"), isMaster, [this] { onExportSingle(); }});
+    commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("打印"), QString(),
+                     QStringLiteral("print dayin"), isMaster, [this] {
+                         if (m_tabs && m_tabs->currentIndex() == m_tabIndexTask)
+                             onPrintSelectedTasks();
+                         else
+                             onPrint();
+                     }});
+    commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("切换监听状态"), QString(),
+                     QStringLiteral("listen server jianting"), isMaster, [this] { onListenToggled(); }});
+    commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("刷新数据"), QStringLiteral("F5"),
+                     QStringLiteral("refresh shuaxin"), always, [this] {
+                         if (m_role == 0) {
+                             m_reportDataRefresh = true;
+                             onRefresh();
+                             refreshFilters();
+                             refreshPrintTasks();
+                         } else {
+                             refreshRegRecords();
+                         }
+                     }});
+
+    // 视图/主题
+    commands.append({QStringLiteral("视图/主题"), QStringLiteral("聚焦搜索框"), QStringLiteral("Ctrl+F"),
+                     QStringLiteral("search focus sousuo"), always, [this] {
+                         if (!m_tabs) return;
+                         if (m_tabs->currentIndex() == 0 && m_searchEdit) m_searchEdit->setFocus();
+                         else if (m_tabs->currentIndex() == 1 && m_badgeSearchEdit) m_badgeSearchEdit->setFocus();
+                         else if (m_tabs->currentIndex() == m_tabIndexTask && m_taskSearchEdit) m_taskSearchEdit->setFocus();
+                         else if (m_tabs->currentIndex() == m_tabIndexSettings && m_settingsSearchEdit) m_settingsSearchEdit->setFocus();
+                         else if (m_tabs->currentIndex() == m_tabIndexReg && m_regNameEdit) m_regNameEdit->setFocus();
+                     }});
+    commands.append({QStringLiteral("视图/主题"), QStringLiteral("切换亮色主题"), QString(),
+                     QStringLiteral("theme light liangse"), always, [applyThemeMode] { applyThemeMode(0); }});
+    commands.append({QStringLiteral("视图/主题"), QStringLiteral("切换暗色主题"), QString(),
+                     QStringLiteral("theme dark anse"), always, [applyThemeMode] { applyThemeMode(1); }});
+    commands.append({QStringLiteral("视图/主题"), QStringLiteral("切换跟随系统"), QString(),
+                     QStringLiteral("theme system gensui"), always, [applyThemeMode] { applyThemeMode(2); }});
+    commands.append({QStringLiteral("视图/主题"), QStringLiteral("全屏登记"), QStringLiteral("F11"),
+                     QStringLiteral("fullscreen quanping"), isSlave, [this] {
+                         if (m_tabs && m_tabIndexReg >= 0) m_tabs->setCurrentIndex(m_tabIndexReg);
+                         if (isFullScreen()) showNormal();
+                         else showFullScreen();
+                         updateRegistrationFullscreenButton();
+                     }});
+
+    m_commandPalette->setCommands(commands);
 }
 
 // ========== TAB1 人员管理 ==========
@@ -1100,14 +1476,14 @@ void MainWindow::onUndoPersonnel()
         m_taskRedoStack.append(command);
         m_redoDomainOrder.append(1);
         refreshAfterLocalUndo();
-        showTempStatus(QStringLiteral("已撤销：%1 · Ctrl+Y 可重做").arg(command.label));
+        showTempStatus(QStringLiteral("已撤销：%1（Ctrl+Y 重做）").arg(command.label));
         logOperation(QStringLiteral("撤销本地任务操作"), command.label);
         return;
     }
     if (m_role == 0 && canUndoPerson && m_db.undoPersonHistory()) {
         m_redoDomainOrder.append(0);
         refreshAfterLocalUndo();
-        showTempStatus(QStringLiteral("已撤销上一次人员操作 · Ctrl+Y 可重做"));
+        showTempStatus(QStringLiteral("已撤销上一次人员操作（Ctrl+Y 重做）"));
         logOperation(QStringLiteral("快捷键撤销人员操作"));
         return;
     }
@@ -1398,6 +1774,14 @@ void MainWindow::refreshBadgePreviewZoom()
     showScaledBadgePreview(m_badgePreview, m_badgePreviewSource,
                            500, 740, m_badgePreviewZoom);
     if (m_badgeZoomOverlay) m_badgeZoomOverlay->bringToFront();
+    if (QWidget *vp = m_badgePreview ? m_badgePreview->parentWidget() : nullptr)
+        vp->update();
+    if (auto *clip = findChild<QWidget *>(QStringLiteral("badgeLayoutOverlayClip"))) {
+        if (clip->isVisible()) {
+            clip->raise();
+            clip->update();
+        }
+    }
 }
 
 void MainWindow::onBatchEdit()
@@ -1416,7 +1800,8 @@ void MainWindow::onBatchEdit()
     QDialog dlg(this);
     dlg.setWindowTitle(QStringLiteral("批量修改 (%1 人)").arg(list.size()));
     dlg.resize(380, 220);
-    auto *fl = new QFormLayout(&dlg);
+    auto *root = new QVBoxLayout(&dlg);
+    auto *fl = new QFormLayout;
 
     // 新班级: 从已有班级中选择(支持输入过滤)
     auto *classCombo = new QComboBox;
@@ -1428,7 +1813,7 @@ void MainWindow::onBatchEdit()
 
     // 选择班级后显示对应专业部
     auto *deptLabel = new QLabel(QStringLiteral("（专业部将自动匹配）"));
-    deptLabel->setStyleSheet(QStringLiteral("color: gray;"));
+    UiKit::setTone(deptLabel, QStringLiteral("muted"));
 
     auto *boardingCombo = new QComboBox;
     boardingCombo->addItem(QStringLiteral("不修改"), QString());
@@ -1438,13 +1823,14 @@ void MainWindow::onBatchEdit()
     fl->addRow(QStringLiteral("新班级:"), classCombo);
     fl->addRow(QStringLiteral("对应专业部:"), deptLabel);
     fl->addRow(QStringLiteral("新住宿类型:"), boardingCombo);
+    root->addLayout(fl);
 
     // 选择班级时查询对应专业部
     connect(classCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, [&, deptLabel]{
         QString cls = classCombo->currentData().toString();
         if (cls.isEmpty()) {
             deptLabel->setText(QStringLiteral("（专业部将自动匹配）"));
-            deptLabel->setStyleSheet(QStringLiteral("color: gray;"));
+            UiKit::setTone(deptLabel, QStringLiteral("muted"));
             return;
         }
         // 查询该班级对应的专业部
@@ -1455,21 +1841,20 @@ void MainWindow::onBatchEdit()
         if (q.exec()) while (q.next()) depts << q.value(0).toString();
         if (depts.size() == 1) {
             deptLabel->setText(depts[0]);
-            deptLabel->setStyleSheet(QStringLiteral("color: green; font-weight: bold;"));
+            UiKit::setTone(deptLabel, QStringLiteral("ok"));
         } else if (depts.size() > 1) {
             deptLabel->setText(depts.join(QStringLiteral(" / ")));
-            deptLabel->setStyleSheet(QStringLiteral("color: orange;"));
+            UiKit::setTone(deptLabel, QStringLiteral("warn"));
         } else {
             deptLabel->setText(QStringLiteral("（无对应专业部）"));
-            deptLabel->setStyleSheet(QStringLiteral("color: red;"));
+            UiKit::setTone(deptLabel, QStringLiteral("error"));
         }
     });
 
     auto *ok = new QPushButton(QStringLiteral("确定"));
     auto *cancel = new QPushButton(QStringLiteral("取消"));
-    auto *row = new QHBoxLayout;
-    row->addStretch(1); row->addWidget(cancel); row->addWidget(ok);
-    fl->addRow(row);
+    root->addWidget(UiKit::makeDialogFooter(ok, cancel));
+    UiKit::polishDialog(&dlg);
 
     connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
     connect(ok, &QPushButton::clicked, &dlg, [&]{
@@ -1693,16 +2078,40 @@ void MainWindow::onMakeBadge()
         }
     }
     if (ids.isEmpty()) {
-        // 非模态提示, 避免弹窗阻塞造成"未响应"观感
-        showTempStatus(QStringLiteral("请先勾选要制作胸卡的学生"));
+        // 若未勾选，回退到当前选中的行
+        QSet<int> selectedRows;
+        for (const auto &range : m_table->selectedRanges()) {
+            for (int r = range.topRow(); r <= range.bottomRow(); ++r)
+                selectedRows.insert(r);
+        }
+        if (selectedRows.isEmpty() && m_table->currentRow() >= 0)
+            selectedRows.insert(m_table->currentRow());
+        QList<int> sortedRows = selectedRows.values();
+        std::sort(sortedRows.begin(), sortedRows.end());
+        for (int r : sortedRows) {
+            auto *chk = m_table->item(r, 0);
+            auto *nameItem = m_table->item(r, 4);
+            if (!chk || !nameItem) continue;
+            const int id = chk->data(Qt::UserRole).toInt();
+            if (id > 0) { ids.append(id); names.append(nameItem->text()); }
+        }
+    }
+    if (ids.isEmpty()) {
+        showTempStatus(QStringLiteral("请先勾选或选中要制作胸卡的学生"));
         return;
     }
 
-    // 记录待勾选学生姓名: 异步列表刷新完成后按姓名自动勾选(姓名是数据本身的键, 匹配最可靠)
-    m_pendingBadgeNames.clear();
-    for (const QString &n : names) m_pendingBadgeNames.insert(n);
+    QStringList uniqueNames;
+    for (const QString &n : std::as_const(names)) {
+        if (!n.trimmed().isEmpty() && !uniqueNames.contains(n.trimmed()))
+            uniqueNames.append(n.trimmed());
+    }
 
-    // 重置 Tab2 全部筛选为"全部" —— 全程屏蔽信号, 不触发任何同步级联查询(避免大数据库卡死)
+    // 记录待勾选学生姓名: 异步列表刷新完成后按姓名自动勾选
+    m_pendingBadgeNames.clear();
+    for (const QString &n : std::as_const(uniqueNames)) m_pendingBadgeNames.insert(n);
+
+    // 清空原筛选并自动筛选为本次发送的人员
     auto resetCombo = [](QComboBox *cb){
         if (auto *tags = comboTagEdit(cb)) tags->clearTags(false);
         cb->blockSignals(true);
@@ -1721,18 +2130,35 @@ void MainWindow::onMakeBadge()
         m_badgeSearchEdit->blockSignals(false);
     }
 
-    refreshBadgeList(); // 后台查询全部学生(异步), UI 永不阻塞
-    if (m_tabs) m_tabs->setCurrentIndex(1);
-    // 立即清空旧列表, 避免用户看到上一次的旧内容(无勾选)产生误解; 新列表刷新完成后自动勾选
-    m_badgeTable->setRowCount(0);
-    showTempStatus(QStringLiteral("正在加载 %1 名学生到胸卡制作页, 将自动勾选...").arg(ids.size()));
-    logOperation(QStringLiteral("人员→胸卡联动"),
-                 QStringLiteral("发送 %1 人到胸卡制作: %2").arg(ids.size()).arg(names.join(QStringLiteral("、"))));
+    if (uniqueNames.size() <= 8) {
+        if (auto *nameTags = comboTagEdit(m_badgeNameCombo)) {
+            auto prevCb = [this] { onBadgeNameChanged(); };
+            nameTags->setTagsChangedCallback(nullptr);
+            for (const QString &n : std::as_const(uniqueNames))
+                nameTags->addTag(n);
+            nameTags->setTagsChangedCallback(prevCb);
+        }
+    } else if (m_badgeSearchEdit) {
+        QStringList patterns;
+        patterns.reserve(uniqueNames.size());
+        for (const QString &n : std::as_const(uniqueNames))
+            patterns.append(QStringLiteral("^%1$").arg(QRegularExpression::escape(n)));
+        m_badgeSearchEdit->blockSignals(true);
+        m_badgeSearchEdit->setText(patterns.join(QStringLiteral(", ")));
+        m_badgeSearchEdit->blockSignals(false);
+    }
 
-    // 兜底: 若异步刷新 3 秒内未完成(pending 未清空), 同步查询并勾选, 保证联动一定生效
+    refreshBadgeList();
+    if (m_tabs) m_tabs->setCurrentIndex(1);
+    m_badgeTable->setRowCount(0);
+    showTempStatus(QStringLiteral("已筛选并加载 %1 名学生到胸卡制作页").arg(ids.size()));
+    logOperation(QStringLiteral("人员→胸卡联动"),
+                 QStringLiteral("发送 %1 人到胸卡制作: %2").arg(ids.size()).arg(uniqueNames.join(QStringLiteral("、"))));
+
+    // 兜底: 若异步刷新 3 秒内未完成(pending 未清空), 同步查询并勾选
     QTimer::singleShot(3000, this, [this]{
         if (!m_pendingBadgeNames.isEmpty()) {
-            ++m_searchGeneration; // 使在途异步查询过期, 避免与兜底结果竞争导致勾选被重建清掉
+            ++m_searchGeneration;
             QVector<Student> list = DbManager::queryBackground(
                 m_dbPath, QString(), QString(), QString(), QString(), QString());
             applyBadgeList(list);
@@ -2074,6 +2500,7 @@ void MainWindow::applyPaymentConfig(const QJsonObject &msg)
         QSignalBlocker blocker(m_deleteTaskPasswordEdit);
         m_deleteTaskPasswordEdit->setText(m_deleteTaskPassword);
     }
+    updateSettingsSaveButtonVisibility();
     updateRegistrationFormState();
     saveSettings();
 }
@@ -2098,7 +2525,7 @@ void MainWindow::applyRole(int role)
     m_conflictDialogOpen = false;
 
     m_role = requestedRole;
-    setWindowTitle(QStringLiteral("人员管理与胸卡制作 v2.4 · %1")
+    setWindowTitle(QStringLiteral("证好办（%1）")
                        .arg(m_role == 0 ? QStringLiteral("管理端")
                                         : QStringLiteral("登记端")));
 
@@ -2138,13 +2565,30 @@ void MainWindow::applyRole(int role)
     if (m_roleCombo) m_roleCombo->setCurrentIndex(m_role);
     if (m_networkPortSpin)
         m_networkPortSpin->setValue(m_role == 0 ? m_masterPort : m_slavePort);
+    updateSettingsSaveButtonVisibility();
     if (m_paymentSettingsGroup) m_paymentSettingsGroup->setVisible(m_role == 0);
+    if (auto *paymentSection = findChild<QWidget *>(QStringLiteral("paymentSettingsSection")))
+        paymentSection->setVisible(m_role == 0);
     if (m_deleteTaskPasswordEdit) m_deleteTaskPasswordEdit->setEnabled(m_role == 0);
-    if (m_masterIpEdit) m_masterIpEdit->setText(m_slaveHost);
+    if (m_requireClientConfirmCheck) m_requireClientConfirmCheck->setEnabled(m_role == 0);
+    if (m_settingsNetworkForm) {
+        if (m_deleteTaskPasswordEdit)
+            m_settingsNetworkForm->setRowVisible(m_deleteTaskPasswordEdit, m_role == 0);
+        if (m_requireClientConfirmCheck)
+            m_settingsNetworkForm->setRowVisible(m_requireClientConfirmCheck, m_role == 0);
+    }
+    for (QMenu *menu : std::as_const(m_managementMenus)) {
+        if (menu) menu->menuAction()->setVisible(m_role == 0);
+    }
+    updateRegistrationFullscreenButton();
+    if (m_masterIpCombo) m_masterIpCombo->setEditText(m_slaveHost);
     if (m_connectionPortLabel)
         m_connectionPortLabel->setText(QStringLiteral("端口: %1").arg(m_slavePort));
+    if (m_relayoutSettings) m_relayoutSettings();
 
     ensureNetworkObjects();
+    if (m_netServer)
+        m_netServer->setRequireClientConfirmation(m_requireClientConfirm);
     if (m_role == 0) {
         if (!m_netServer->start(m_masterPort))
             showTempStatus(QStringLiteral("监听端口 %1 失败，端口可能已被占用").arg(m_masterPort));
@@ -2152,6 +2596,7 @@ void MainWindow::applyRole(int role)
         refreshSlaveList();
         refreshPrintTasks();
         onRefresh(); // 主机人员库可能已变化
+        updateMasterDiscoveryState();
     } else {
         updateListenUi();
         m_netClient->setServer(m_slaveHost, m_slavePort);
@@ -2159,6 +2604,7 @@ void MainWindow::applyRole(int role)
         if (!m_slaveHost.isEmpty())
             m_netClient->connectToServer(); // 上线自动连主机 (断线指数退避重连)
         updateConnectUi();
+        updateMasterDiscoveryState();
         refreshRegRecords();
         if (!m_proofUploadServer) {
             m_proofUploadServer = new ProofUploadServer(this);
@@ -2178,8 +2624,8 @@ void MainWindow::applyRole(int role)
                 m_proofUploadStateLabel->setText(listening
                     ? QStringLiteral("手机证明上传：监听中 :%1").arg(port)
                     : QStringLiteral("手机证明上传：%1").arg(message));
-                m_proofUploadStateLabel->setStyleSheet(listening
-                    ? QStringLiteral("color:#4caf50;") : QStringLiteral("color:#d88a35;"));
+                UiKit::setTone(m_proofUploadStateLabel, listening
+                    ? QStringLiteral("ok") : QStringLiteral("warn"));
             });
         }
         QString registrationHost;
@@ -2203,6 +2649,7 @@ void MainWindow::applyRole(int role)
             && m_proofUploadStateLabel) {
             m_proofUploadStateLabel->setText(
                 QStringLiteral("手机证明上传：%1").arg(m_proofUploadServer->lastError()));
+            UiKit::setTone(m_proofUploadStateLabel, QStringLiteral("warn"));
         }
         // 等收到 welcome 后由 onClientReadyChanged 统一拉取，
         // 避免 TCP 连接中连续弹“未连接主机”提示。
@@ -2212,6 +2659,7 @@ void MainWindow::applyRole(int role)
 
     saveSettings();
     if (m_trayIcon) applyTraySettings();
+    updateStatusBarItems();
     updateTabStatus();
 }
 
@@ -2220,9 +2668,30 @@ bool MainWindow::ensureNetworkObjects()
     bool created = false;
     if (!m_netServer) {
         m_netServer = new NetServer(this);
+        m_netServer->setRequireClientConfirmation(m_requireClientConfirm);
         connect(m_netServer, &NetServer::slaveConnected, this, &MainWindow::onSlaveConnected);
         connect(m_netServer, &NetServer::slaveDisconnected, this, &MainWindow::onSlaveDisconnected);
         connect(m_netServer, &NetServer::messageReceived, this, &MainWindow::onMasterMessage);
+        connect(m_netServer, &NetServer::slaveConfirmationRequested,
+                this, &MainWindow::showMasterConfirmDialog);
+        connect(m_netServer, &NetServer::slaveConfirmationStateChanged,
+                this, [this](const QString &pendingId, bool clientConfirmed) {
+            if (!clientConfirmed) return;
+            QPointer<QDialog> dlg = m_masterConfirmDialogs.value(pendingId);
+            if (!dlg) return;
+            if (auto *lbl = dlg->findChild<QLabel *>(QStringLiteral("confirmStateLabel"))) {
+                lbl->setText(QStringLiteral("登记端已确认识别码"));
+                UiKit::setTone(lbl, QStringLiteral("ok"));
+            }
+        });
+        connect(m_netServer, &NetServer::slaveConfirmationCanceled,
+                this, [this](const QString &pendingId) {
+            QPointer<QDialog> dlg = m_masterConfirmDialogs.take(pendingId);
+            if (!dlg) return;
+            dlg->setProperty("handled", true);
+            dlg->close();
+            dlg->deleteLater();
+        });
         created = true;
     }
     if (!m_netClient) {
@@ -2233,9 +2702,200 @@ bool MainWindow::ensureNetworkObjects()
             if (m_connStateLabel) m_connStateLabel->setText(QStringLiteral("● %1").arg(t));
             updateConnectUi();
         });
+        connect(m_netClient, &NetClient::confirmationRequired,
+                this, &MainWindow::showClientConfirmDialog);
+        connect(m_netClient, &NetClient::confirmationCleared,
+                this, &MainWindow::closeClientConfirmDialog);
+        connect(m_netClient, &NetClient::confirmationRejected,
+                this, [this](const QString &reason) {
+            closeClientConfirmDialog();
+            showTempStatus(reason);
+            logOperation(QStringLiteral("连接被管理端拒绝"), reason);
+            updateConnectUi();
+            updateMasterDiscoveryState();
+        });
+        created = true;
+    }
+    if (!m_masterDiscovery) {
+        m_masterDiscovery = new MasterDiscoveryClient(this);
+        connect(m_masterDiscovery, &MasterDiscoveryClient::mastersChanged,
+                this, &MainWindow::refreshDiscoveredMasters);
         created = true;
     }
     return created;
+}
+
+void MainWindow::updateMasterDiscoveryState()
+{
+    if (!m_masterDiscovery) return;
+    const bool shouldDiscover = (m_role == 1)
+        && !qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH")
+        && !(m_netClient && m_netClient->isReady());
+    if (shouldDiscover) m_masterDiscovery->start(3000);
+    else m_masterDiscovery->stop();
+}
+
+void MainWindow::refreshDiscoveredMasters(const QVector<DiscoveredMaster> &masters)
+{
+    if (!m_masterIpCombo) return;
+    const QString currentText = m_masterIpCombo->currentText().trimmed();
+    {
+        QSignalBlocker blocker(m_masterIpCombo);
+        m_masterIpCombo->clear();
+        for (const DiscoveredMaster &m : masters) {
+            const QString label = QStringLiteral("%1:%2  (%3)%4")
+                .arg(m.host)
+                .arg(m.port)
+                .arg(m.name, m.requireConfirm ? QStringLiteral(" [需确认]") : QString());
+            m_masterIpCombo->addItem(label, m.endpoint());
+        }
+        if (currentText.isEmpty() && !masters.isEmpty())
+            m_masterIpCombo->setEditText(masters.first().endpoint());
+        else
+            m_masterIpCombo->setEditText(currentText);
+    }
+}
+
+void MainWindow::showMasterConfirmDialog(const QString &pendingId,
+                                         const QString &,
+                                         const QString &slaveName,
+                                         const QString &peer,
+                                         const QString &code)
+{
+    if (auto existing = m_masterConfirmDialogs.take(pendingId)) {
+        existing->setProperty("handled", true);
+        existing->close();
+        existing->deleteLater();
+    }
+    auto *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, false);
+    dlg->setWindowTitle(QStringLiteral("确认登记端连接"));
+    dlg->setProperty("handled", false);
+    auto *layout = new QVBoxLayout(dlg);
+    auto *fromLabel = new QLabel(QStringLiteral("来自：%1 (%2)").arg(slaveName, peer), dlg);
+    auto *hintLabel = new QLabel(QStringLiteral("请核对登记端屏幕上的识别码是否一致"), dlg);
+    UiKit::setTone(hintLabel, QStringLiteral("muted"));
+    auto *codeLabel = new QLabel(code, dlg);
+    codeLabel->setAlignment(Qt::AlignCenter);
+    codeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    codeLabel->setStyleSheet(QStringLiteral(
+        "font-family:'Consolas','Courier New',monospace;font-size:28px;font-weight:700;"
+        "letter-spacing:4px;color:#007acc;padding:10px 16px;"));
+    auto *stateLabel = new QLabel(QStringLiteral("等待双端确认…"), dlg);
+    stateLabel->setObjectName(QStringLiteral("confirmStateLabel"));
+    stateLabel->setAlignment(Qt::AlignCenter);
+    UiKit::setTone(stateLabel, QStringLiteral("muted"));
+
+    auto *allowBtn = new QPushButton(QStringLiteral("确认并允许"), dlg);
+    auto *rejectBtn = new QPushButton(QStringLiteral("拒绝"), dlg);
+    UiKit::setButtonVariant(allowBtn, QStringLiteral("primary"));
+    UiKit::setButtonVariant(rejectBtn, QStringLiteral("danger"));
+
+    layout->addWidget(fromLabel);
+    layout->addWidget(hintLabel);
+    layout->addWidget(codeLabel);
+    layout->addWidget(stateLabel);
+    layout->addWidget(UiKit::makeDialogFooter(allowBtn, rejectBtn));
+    UiKit::polishDialog(dlg);
+
+    connect(allowBtn, &QPushButton::clicked, dlg, [this, dlg, pendingId, allowBtn, stateLabel] {
+        allowBtn->setEnabled(false);
+        stateLabel->setText(QStringLiteral("已允许，等待登记端确认…"));
+        UiKit::setTone(stateLabel, QStringLiteral("accent"));
+        if (m_netServer) m_netServer->approvePendingSlave(pendingId);
+    });
+    connect(rejectBtn, &QPushButton::clicked, dlg, [this, dlg, pendingId] {
+        if (dlg->property("handled").toBool()) return;
+        dlg->setProperty("handled", true);
+        if (m_netServer) m_netServer->rejectPendingSlave(pendingId);
+        m_masterConfirmDialogs.remove(pendingId);
+        dlg->close();
+        dlg->deleteLater();
+    });
+    connect(dlg, &QDialog::finished, this, [this, dlg, pendingId](int) {
+        if (dlg->property("handled").toBool()) return;
+        dlg->setProperty("handled", true);
+        if (m_netServer) m_netServer->rejectPendingSlave(pendingId);
+        m_masterConfirmDialogs.remove(pendingId);
+        dlg->deleteLater();
+    });
+
+    m_masterConfirmDialogs.insert(pendingId, dlg);
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void MainWindow::showClientConfirmDialog(const QString &code, const QString &masterName)
+{
+    closeClientConfirmDialog();
+    auto *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, false);
+    dlg->setWindowTitle(QStringLiteral("核对管理端识别码"));
+    dlg->setProperty("handled", false);
+    auto *layout = new QVBoxLayout(dlg);
+    const QString labelName = masterName.isEmpty() ? m_slaveHost : masterName;
+    auto *fromLabel = new QLabel(
+        QStringLiteral("管理端：%1 (%2:%3)").arg(labelName, m_slaveHost).arg(m_slavePort), dlg);
+    auto *hintLabel = new QLabel(QStringLiteral("请核对管理端屏幕上的识别码是否一致"), dlg);
+    UiKit::setTone(hintLabel, QStringLiteral("muted"));
+    auto *codeLabel = new QLabel(code, dlg);
+    codeLabel->setAlignment(Qt::AlignCenter);
+    codeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    codeLabel->setStyleSheet(QStringLiteral(
+        "font-family:'Consolas','Courier New',monospace;font-size:28px;font-weight:700;"
+        "letter-spacing:4px;color:#007acc;padding:10px 16px;"));
+    auto *stateLabel = new QLabel(QStringLiteral("确认一致后点击下方按钮"), dlg);
+    stateLabel->setAlignment(Qt::AlignCenter);
+    UiKit::setTone(stateLabel, QStringLiteral("muted"));
+
+    auto *confirmBtn = new QPushButton(QStringLiteral("确认一致"), dlg);
+    auto *cancelBtn = new QPushButton(QStringLiteral("取消连接"), dlg);
+    UiKit::setButtonVariant(confirmBtn, QStringLiteral("primary"));
+
+    layout->addWidget(fromLabel);
+    layout->addWidget(hintLabel);
+    layout->addWidget(codeLabel);
+    layout->addWidget(stateLabel);
+    layout->addWidget(UiKit::makeDialogFooter(confirmBtn, cancelBtn));
+    UiKit::polishDialog(dlg);
+
+    connect(confirmBtn, &QPushButton::clicked, dlg, [this, code, confirmBtn, stateLabel] {
+        confirmBtn->setEnabled(false);
+        stateLabel->setText(QStringLiteral("已确认，等待管理端允许…"));
+        UiKit::setTone(stateLabel, QStringLiteral("accent"));
+        if (m_netClient) m_netClient->confirmConnection(code);
+    });
+    connect(cancelBtn, &QPushButton::clicked, dlg, [this, dlg] {
+        if (dlg->property("handled").toBool()) return;
+        dlg->setProperty("handled", true);
+        if (m_netClient) m_netClient->disconnectFromServer();
+        m_clientConfirmDialog.clear();
+        dlg->close();
+        dlg->deleteLater();
+    });
+    connect(dlg, &QDialog::finished, this, [this, dlg](int) {
+        if (dlg->property("handled").toBool()) return;
+        dlg->setProperty("handled", true);
+        if (m_netClient) m_netClient->disconnectFromServer();
+        m_clientConfirmDialog.clear();
+        dlg->deleteLater();
+    });
+
+    m_clientConfirmDialog = dlg;
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void MainWindow::closeClientConfirmDialog()
+{
+    if (!m_clientConfirmDialog) return;
+    QPointer<QDialog> dlg = m_clientConfirmDialog;
+    m_clientConfirmDialog.clear();
+    dlg->setProperty("handled", true);
+    dlg->close();
+    dlg->deleteLater();
 }
 
 QString MainWindow::localIpSummary() const
@@ -2252,12 +2912,13 @@ void MainWindow::updateListenUi()
     m_listenBtn->setText(on ? QStringLiteral("停止监听") : QStringLiteral("开始监听"));
     if (m_localIpLabel) m_localIpLabel->setText(localIpSummary()); // 联网后自动获取本机 IP
     if (on) {
-        m_serverStateLabel->setStyleSheet(QStringLiteral("color:#4caf50;font-weight:bold;"));
-        m_serverStateLabel->setText(QStringLiteral("● 监听中 :%1 · 等待登记端接入").arg(m_masterPort));
+        UiKit::setTone(m_serverStateLabel, QStringLiteral("ok"));
+        m_serverStateLabel->setText(QStringLiteral("● 监听中 :%1").arg(m_masterPort));
     } else {
-        m_serverStateLabel->setStyleSheet(QStringLiteral("color:#888;"));
+        UiKit::setTone(m_serverStateLabel, QStringLiteral("muted"));
         m_serverStateLabel->setText(QStringLiteral("● 未监听"));
     }
+    updateStatusBarItems();
 }
 
 void MainWindow::onListenToggled()
@@ -2364,18 +3025,20 @@ void MainWindow::refreshPrintTasks()
 
     const QVector<TaskProto::PrintTask> allTasks = m_db.printTasks();
     refreshPendingPayments();
-    if (m_taskTabDot) {
-        bool hasPendingTask = false;
-        for (const TaskProto::PrintTask &task : allTasks) {
-            if (task.status != QStringLiteral("已完成")
-                && task.status != QStringLiteral("已覆盖")
-                && task.status != QStringLiteral("审核驳回")) {
-                hasPendingTask = true;
-                break;
-            }
-        }
-        m_taskTabDot->setVisible(hasPendingTask);
+    bool hasPendingTask = false;
+    bool hasPendingPayment = false;
+    for (const TaskProto::PrintTask &task : allTasks) {
+        if (task.status == QStringLiteral("待付款"))
+            hasPendingPayment = true;
+        if (task.status != QStringLiteral("已完成")
+            && task.status != QStringLiteral("已覆盖")
+            && task.status != QStringLiteral("审核驳回"))
+            hasPendingTask = true;
     }
+    if (m_tabs && m_tabIndexTask >= 0)
+        UiKit::setTabAlert(m_tabs->tabBar(), m_tabIndexTask, hasPendingTask, QStringLiteral("有待处理任务"));
+    if (m_taskListsTabs)
+        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 1, hasPendingPayment, QStringLiteral("有待付款任务"));
     QVector<TaskProto::PrintTask> tasks;
     for (const TaskProto::PrintTask &task : allTasks) {
         if (!status.isEmpty() && task.status != status) continue;
@@ -2492,12 +3155,9 @@ void MainWindow::refreshChangeRequests()
 void MainWindow::updatePendingChangeIndicators(int count)
 {
     count = qMax(0, count);
-    if (m_changeRequestBadge) {
-        m_changeRequestBadge->setText(count > 99 ? QStringLiteral("99+")
-                                                  : QString::number(count));
-        m_changeRequestBadge->setToolTip(
-            QStringLiteral("有 %1 条人员信息变更待审核").arg(count));
-        m_changeRequestBadge->setVisible(count > 0);
+    if (m_taskListsTabs) {
+        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 2, count > 0,
+                           QStringLiteral("有 %1 条变更待审核").arg(count));
     }
 
     if (m_baseApplicationIcon.isNull()) {
@@ -2720,7 +3380,7 @@ void MainWindow::onPrintSelectedTasks()
     box.setText(QStringLiteral("已发送 %1 张胸卡到打印机 \"%2\"。\n\n请检查打印结果后确认:")
                     .arg(images.size()).arg(dlg.printerName()));
     QPushButton *okBtn = box.addButton(QStringLiteral("打印成功"), QMessageBox::YesRole);
-    okBtn->setStyleSheet(QStringLiteral("font-weight:bold;color:#fff;background:#2f7cd6;padding:4px 16px;border-radius:3px;"));
+    UiKit::setButtonVariant(okBtn, QStringLiteral("primary"));
     QPushButton *errBtn = box.addButton(QStringLiteral("打印出错"), QMessageBox::NoRole);
     box.exec();
 
@@ -3162,7 +3822,7 @@ void MainWindow::processNextConflict()
                                  t.boarding.isEmpty() ? QStringLiteral("-") : t.boarding));
             QPushButton *add = box.addButton(QStringLiteral("新增到数据库"), QMessageBox::YesRole);
             QPushButton *skip = box.addButton(QStringLiteral("跳过(仅打印)"), QMessageBox::NoRole);
-            add->setStyleSheet(QStringLiteral("font-weight:bold;"));
+            UiKit::setButtonVariant(add, QStringLiteral("primary"));
             box.exec();
             if (box.clickedButton() == add) {
                 Student ns;
@@ -3196,13 +3856,12 @@ void MainWindow::processNextConflict()
                                     s.department.isEmpty() ? QStringLiteral("-") : s.department,
                                     s.gender.isEmpty() ? QStringLiteral("-") : s.gender,
                                     s.boarding.isEmpty() ? QStringLiteral("-") : s.boarding);
-            bool ok = false;
-            QString sel = QInputDialog::getItem(this, QStringLiteral("多名同名学生"),
-                                                 QStringLiteral("「%1」在数据库中有多条记录，请选择要核对的记录\n选定后将按登记端信息更新班级与住宿类型，取消则跳过：").arg(t.name),
-                                                options, 0, false, &ok);
-            if (ok && sel.toInt() >= 0) {
-                int idx = options.indexOf(sel);
-                if (idx >= 0 && idx < item.candidates.size()) {
+            const int idx = UiKit::promptChoice(
+                this, QStringLiteral("多名同名学生"),
+                QStringLiteral("「%1」在数据库中有多条记录，请选择要核对的记录\n选定后将按登记端信息更新班级与住宿类型，取消则跳过：").arg(t.name),
+                options, 0);
+            if (idx >= 0) {
+                if (idx < item.candidates.size()) {
                     Student ns = item.candidates[idx];
                     TaskProto::PrintTask stored = m_db.printTask(t.taskKey);
                     stored.studentId = ns.id;
@@ -3419,7 +4078,7 @@ void MainWindow::refreshRegRecords()
         int pending = 0;
         for (const auto &task : tasks)
             if (task.status != QStringLiteral("已完成")) ++pending;
-        m_regRecordSummary->setText(QStringLiteral("本机登记 %1 条  ·  待处理 %2 条")
+        m_regRecordSummary->setText(QStringLiteral("本机登记 %1 条，待处理 %2 条")
                                         .arg(tasks.size()).arg(pending));
     }
     m_regTable->setRowCount(tasks.size());
@@ -3434,10 +4093,13 @@ void MainWindow::onRegNameChanged()
     m_regPickedId = 0;
     applyRegistrationReasonDefaults();
     updateRegistrationFormState();
-    if (m_regSearchHint)
-        m_regSearchHint->setText(m_regNameEdit->text().trimmed().isEmpty()
+    if (m_regSearchHint) {
+        const QString hint = m_regNameEdit->text().trimmed().isEmpty()
             ? QStringLiteral("输入姓名搜索，并从候选中选择人员档案")
-            : QStringLiteral("正在搜索管理端档案…"));
+            : QStringLiteral("正在搜索管理端档案…");
+        m_regSearchHint->setText(hint);
+        m_regSearchHint->setVisible(!hint.isEmpty());
+    }
     hideRegSuggestions();
     m_regSearchTimer.start(); // 防抖后 doRegSearch
 }
@@ -3450,9 +4112,11 @@ void MainWindow::doRegSearch()
         if (m_regSuggestionList) m_regSuggestionList->clear();
         hideRegSuggestions();
         if (m_regSearchHint) {
-            m_regSearchHint->setText(kw.isEmpty()
+            const QString hint = kw.isEmpty()
                 ? QStringLiteral("输入姓名搜索，并从候选中选择人员档案")
-                : QStringLiteral("当前离线：可继续登记，重连后自动同步"));
+                : QStringLiteral("当前离线：可继续登记，重连后自动同步");
+            m_regSearchHint->setText(hint);
+            m_regSearchHint->setVisible(!hint.isEmpty());
         }
         return;
     }
@@ -3476,14 +4140,20 @@ void MainWindow::doRegSearch()
         }
         populateRegSuggestionList();
         if (m_regMatches.isEmpty()) {
-            if (m_regSearchHint)
-                m_regSearchHint->setText(QStringLiteral("未找到“%1”，请先在管理端人员库中添加").arg(kw));
+            if (m_regSearchHint) {
+                const QString hint = QStringLiteral("未找到“%1”，请先在管理端人员库中添加").arg(kw);
+                m_regSearchHint->setText(hint);
+                m_regSearchHint->setVisible(!hint.isEmpty());
+            }
             hideRegSuggestions();
         } else {
             m_regSuggestionList->setCurrentRow(0);
-            if (m_regSearchHint)
-                m_regSearchHint->setText(QStringLiteral("找到 %1 个候选  ·  ↑↓ 选择，Enter 确认，Esc 关闭")
-                                              .arg(m_regMatches.size()));
+            if (m_regSearchHint) {
+                const QString hint = QStringLiteral("找到 %1 个候选（↑↓ 选择，Enter 确认）")
+                                         .arg(m_regMatches.size());
+                m_regSearchHint->setText(hint);
+                m_regSearchHint->setVisible(!hint.isEmpty());
+            }
             showRegSuggestions();
         }
     });
@@ -3521,8 +4191,9 @@ void MainWindow::showRegSuggestions()
     if (!m_regSuggestionPopup || !m_regSuggestionList || !m_regNameEdit
         || m_regSuggestionList->count() == 0)
         return;
-    QWidget *anchor = m_regSearchHint ? static_cast<QWidget*>(m_regSearchHint)
-                                      : static_cast<QWidget*>(m_regNameEdit);
+    QWidget *anchor = m_regSearchHint && m_regSearchHint->isVisible()
+        ? static_cast<QWidget*>(m_regSearchHint)
+        : static_cast<QWidget*>(m_regNameEdit);
     const QPoint below = anchor->mapTo(m_regPage, QPoint(0, anchor->height() + 4));
     const int width = qMax(m_regNameEdit->width(), 560);
     const int visibleRows = qMin(7, m_regSuggestionList->count());
@@ -3576,11 +4247,14 @@ void MainWindow::onRegStudentPicked(int matchIndex)
         m_regNewClassCombo->clearEditText();
     }
     applyRegistrationReasonDefaults();
-    if (m_regSearchHint)
-        m_regSearchHint->setText(QStringLiteral("已选择管理端档案：%1  ·  %2  ·  %3")
-                                     .arg(s.name,
-                                          s.className.isEmpty() ? QStringLiteral("未填班级") : s.className,
-                                          s.boarding.isEmpty() ? QStringLiteral("未填住宿类型") : s.boarding));
+    if (m_regSearchHint) {
+        const QString hint = QStringLiteral("已选档案：%1 %2 %3")
+                                 .arg(s.name,
+                                      s.className.isEmpty() ? QStringLiteral("未填班级") : s.className,
+                                      s.boarding.isEmpty() ? QStringLiteral("未填住宿类型") : s.boarding);
+        m_regSearchHint->setText(hint);
+        m_regSearchHint->setVisible(!hint.isEmpty());
+    }
     updateRegistrationFormState();
 }
 
@@ -3746,28 +4420,17 @@ void MainWindow::updateRegistrationFormState()
     if (proofRequired && !proofComplete)
         missing << QStringLiteral("证明");
 
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
-    auto setRequiredState = [dark](QWidget *field, bool required, bool complete) {
+    auto setRequiredState = [](QWidget *field, bool required, bool complete) {
         if (!field) return;
-        const QString state = !required ? QStringLiteral("optional")
+        const QString state = !required ? QString()
                               : complete ? QStringLiteral("complete")
                                          : QStringLiteral("missing");
-        field->setProperty("registrationState", state);
+        field->setProperty("registrationState", required ? state : QStringLiteral("optional"));
+        UiKit::setFieldState(field, state);
         if (!required) {
-            field->setStyleSheet(QString());
             field->setToolTip(QString());
             return;
         }
-        const QString border = complete ? QStringLiteral("#2ea866")
-                                        : QStringLiteral("#d98216");
-        const QString background = complete
-            ? (dark ? QStringLiteral("rgba(46,168,102,0.14)")
-                    : QStringLiteral("rgba(46,168,102,0.08)"))
-            : (dark ? QStringLiteral("rgba(217,130,22,0.15)")
-                    : QStringLiteral("rgba(217,130,22,0.09)"));
-        field->setStyleSheet(QStringLiteral(
-            "border:2px solid %1;border-radius:7px;background:%2;padding:5px 9px;")
-                .arg(border, background));
         field->setToolTip(complete ? QStringLiteral("必填项：已完成")
                                    : QStringLiteral("必填项：待填写"));
     };
@@ -3782,13 +4445,11 @@ void MainWindow::updateRegistrationFormState()
     if (m_regCompletionLabel) {
         if (missing.isEmpty()) {
             m_regCompletionLabel->setText(QStringLiteral("✓ 必填信息已完成，可以登记"));
-            m_regCompletionLabel->setStyleSheet(QStringLiteral(
-                "color:#2ea866;font-size:12px;font-weight:700;padding:2px 0 8px 0;"));
+            UiKit::setTone(m_regCompletionLabel, QStringLiteral("ok"));
         } else {
             m_regCompletionLabel->setText(
                 QStringLiteral("还需填写：%1").arg(missing.join(QStringLiteral("、"))));
-            m_regCompletionLabel->setStyleSheet(QStringLiteral(
-                "color:#d98216;font-size:12px;font-weight:700;padding:2px 0 8px 0;"));
+            UiKit::setTone(m_regCompletionLabel, QStringLiteral("warn"));
         }
     }
     m_submitRegBtn->setEnabled(missing.isEmpty());
@@ -3825,7 +4486,7 @@ void MainWindow::showRegistrationSuccess(const QString &name, bool paid, bool on
         : (online ? QStringLiteral("待付款登记已发送至管理端")
                   : QStringLiteral("待付款登记已保存，连接后自动同步"));
     m_regSuccessBanner->setText(
-        QStringLiteral("✓ 登记成功\n%1 · %2").arg(name, state));
+        QStringLiteral("✓ 登记成功\n%1（%2）").arg(name, state));
     m_regSuccessBanner->show();
     m_regSuccessBanner->raise();
     QTimer::singleShot(5000, this, [this, generation] {
@@ -3846,7 +4507,7 @@ int MainWindow::paymentAmountCents(const QStringList &accessories) const
 int MainWindow::showPaymentDialog(const TaskProto::PrintTask &task)
 {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("付款确认 · %1").arg(task.name));
+    dlg.setWindowTitle(QStringLiteral("付款确认 - %1").arg(task.name));
     dlg.setMinimumWidth(430);
     auto *layout = new QVBoxLayout(&dlg);
     layout->setContentsMargins(24, 20, 24, 20);
@@ -3855,7 +4516,7 @@ int MainWindow::showPaymentDialog(const TaskProto::PrintTask &task)
     auto *amount = new QLabel(QStringLiteral("需支付  ¥ %1")
                                   .arg(task.amountCents / 100.0, 0, 'f', 2));
     amount->setAlignment(Qt::AlignCenter);
-    amount->setStyleSheet(QStringLiteral("font-size:26px;font-weight:bold;color:#2f7cd6;"));
+    UiKit::setRole(amount, QStringLiteral("amount"));
     layout->addWidget(amount);
 
     QStringList details;
@@ -3866,8 +4527,8 @@ int MainWindow::showPaymentDialog(const TaskProto::PrintTask &task)
         details << QStringLiteral("挂绳 ¥%1").arg(m_ropePriceCents / 100.0, 0, 'f', 2);
     if (task.accessories.contains(QStringLiteral("打印照片")))
         details << QStringLiteral("打印照片 ¥%1").arg(m_photoPriceCents / 100.0, 0, 'f', 2);
-    auto *detail = new QLabel(QStringLiteral("%1  ·  %2\n%3")
-                                  .arg(task.name, task.className, details.join(QStringLiteral("  +  "))));
+    auto *detail = new QLabel(QStringLiteral("%1（%2）\n%3")
+                                  .arg(task.name, task.className, details.join(QStringLiteral(" + "))));
     detail->setAlignment(Qt::AlignCenter);
     detail->setWordWrap(true);
     layout->addWidget(detail);
@@ -3882,22 +4543,15 @@ int MainWindow::showPaymentDialog(const TaskProto::PrintTask &task)
         qrLabel->setText(QStringLiteral("付款码加载失败，请联系管理员"));
     layout->addWidget(qrLabel, 0, Qt::AlignCenter);
 
-    auto *tip = new QLabel(QStringLiteral("请扫码完成付款，再选择下方付款状态"));
+    auto *tip = new QLabel(QStringLiteral("扫码后确认状态"));
     tip->setAlignment(Qt::AlignCenter);
-    tip->setStyleSheet(QStringLiteral("color:#888;"));
+    UiKit::setTone(tip, QStringLiteral("muted"));
     layout->addWidget(tip);
 
-    auto *buttons = new QHBoxLayout;
     auto *unpaidButton = new QPushButton(QStringLiteral("未付款"));
     auto *paidButton = new QPushButton(QStringLiteral("已付款"));
-    paidButton->setDefault(true);
-    paidButton->setStyleSheet(QStringLiteral(
-        "QPushButton { font-weight:bold;color:#fff;background:#2f7cd6;padding:7px 28px;border-radius:3px; }"
-        "QPushButton:hover { background:#3a8ae0; }"));
-    buttons->addWidget(unpaidButton);
-    buttons->addStretch(1);
-    buttons->addWidget(paidButton);
-    layout->addLayout(buttons);
+    layout->addWidget(UiKit::makeDialogFooter(paidButton, unpaidButton));
+    UiKit::polishDialog(&dlg);
     connect(paidButton, &QPushButton::clicked, &dlg, [&dlg]{ dlg.done(1); });
     connect(unpaidButton, &QPushButton::clicked, &dlg, [&dlg]{ dlg.done(2); });
     return dlg.exec();
@@ -4006,8 +4660,11 @@ bool MainWindow::processRegistrationPayment(TaskProto::PrintTask task, bool rese
             m_regBoardRadio->setChecked(false);
             group->setExclusive(true);
         }
-        if (m_regSearchHint)
-            m_regSearchHint->setText(QStringLiteral("已登记“%1”，可继续输入下一位学生").arg(task.name));
+        if (m_regSearchHint) {
+            const QString hint = QStringLiteral("已登记“%1”，可继续输入下一位学生").arg(task.name);
+            m_regSearchHint->setText(hint);
+            m_regSearchHint->setVisible(!hint.isEmpty());
+        }
         updateRegistrationFormState();
         m_regNameEdit->setFocus();
     }
@@ -4232,12 +4889,11 @@ void MainWindow::onDeleteRegRecords()
         return;
     }
     if (!m_deleteTaskPassword.isEmpty()) {
-        bool accepted = false;
-        const QString password = QInputDialog::getText(
-            this, QStringLiteral("验证删除密码"),
-            QStringLiteral("请输入管理端设置的删除密码："),
-            QLineEdit::Password, QString(), &accepted);
-        if (!accepted) return;
+        QString password;
+        if (!UiKit::promptText(this, QStringLiteral("验证删除密码"),
+                               QStringLiteral("请输入管理端设置的删除密码："),
+                               &password, QString(), true))
+            return;
         if (password != m_deleteTaskPassword) {
             QMessageBox::warning(this, QStringLiteral("密码错误"),
                                  QStringLiteral("删除密码不正确，未删除任何任务。"));
@@ -4296,14 +4952,15 @@ void MainWindow::onConnectToggled()
     } else {
         QString host;
         int port = m_slavePort;
-        if (!parseRegistrationEndpoint(m_masterIpEdit->text(), host, port)) {
-            showTempStatus(QStringLiteral("请输入管理端显示的 IP:端口"));
+        const QString rawInput = m_masterIpCombo ? m_masterIpCombo->currentText() : QString();
+        if (!parseRegistrationEndpoint(rawInput, host, port)) {
+            showTempStatus(QStringLiteral("请选择嗅探到的管理端或输入 IP:端口"));
             return;
         }
         m_slaveHost = host;
         const bool portChanged = m_slavePort != port;
         m_slavePort = port;
-        m_masterIpEdit->setText(host);
+        if (m_masterIpCombo) m_masterIpCombo->setEditText(host);
         if (m_connectionPortLabel) m_connectionPortLabel->setText(QStringLiteral("端口: %1").arg(port));
         if (portChanged && m_networkPortSpin && m_role == 1) m_networkPortSpin->setValue(port);
         saveSettings();
@@ -4314,11 +4971,13 @@ void MainWindow::onConnectToggled()
                      QStringLiteral("%1:%2").arg(m_slaveHost).arg(m_slavePort));
     }
     updateConnectUi();
+    updateMasterDiscoveryState();
 }
 
 void MainWindow::onClientReadyChanged(bool up)
 {
     updateConnectUi();
+    updateMasterDiscoveryState();
     if (up) {
         logOperation(QStringLiteral("已连接管理端"),
                      QStringLiteral("%1:%2").arg(m_slaveHost).arg(m_slavePort));
@@ -4333,8 +4992,11 @@ void MainWindow::onClientReadyChanged(bool up)
         m_regMatches.clear();
         if (m_regSuggestionList) m_regSuggestionList->clear();
         hideRegSuggestions();
-        if (m_regSearchHint)
-            m_regSearchHint->setText(QStringLiteral("当前离线：可继续登记，重连后自动同步"));
+        if (m_regSearchHint) {
+            const QString hint = QStringLiteral("当前离线：可继续登记，重连后自动同步");
+            m_regSearchHint->setText(hint);
+            m_regSearchHint->setVisible(!hint.isEmpty());
+        }
         logOperation(QStringLiteral("与管理端断开"), QStringLiteral("将自动重连"));
     }
 }
@@ -4481,21 +5143,20 @@ void MainWindow::updateConnectUi()
     m_connectBtn->setText(up ? QStringLiteral("断开连接")
                              : connecting ? QStringLiteral("取消连接")
                                           : QStringLiteral("连接管理端"));
-    if (m_masterIpEdit) m_masterIpEdit->setEnabled(!up && !connecting);
+    if (m_masterIpCombo) m_masterIpCombo->setEnabled(!up && !connecting);
     if (m_refreshClassBtn) m_refreshClassBtn->setEnabled(true);
     if (m_regResendBtn) m_regResendBtn->setEnabled(up);
     if (m_submitRegBtn) m_submitRegBtn->setText(QStringLiteral("登记"));
 
     if (m_connStateLabel) {
         // 与主机监听状态使用同一组颜色和文字风格。
-        if (up)
-            m_connStateLabel->setStyleSheet(QStringLiteral("color:#4caf50;font-weight:bold;"));
-        else if (connecting)
-            m_connStateLabel->setStyleSheet(QStringLiteral("color:#e67e22;"));
-        else
-            m_connStateLabel->setStyleSheet(QStringLiteral("color:#888;"));
+        UiKit::setTone(m_connStateLabel,
+                       up ? QStringLiteral("ok")
+                          : connecting ? QStringLiteral("warn")
+                                       : QStringLiteral("muted"));
     }
     updateRegistrationConnectionPlacement();
+    updateStatusBarItems();
 }
 
 QVector<QPair<QString, QString>> MainWindow::localTaskPairs() const

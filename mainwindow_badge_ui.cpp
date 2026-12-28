@@ -2,30 +2,179 @@
 #include "badgepreviewwidgets.h"
 #include "badgetaglineedit.h"
 #include "combofilter.h"
-#include "tableheaderbehavior.h"
-#include "tablestatusdelegate.h"
+#include "uikit.h"
 
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QTimer>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <functional>
+
+namespace {
+class FloatingOverlayFilter final : public QObject
+{
+public:
+    FloatingOverlayFilter(QWidget *container, std::function<void()> onSync)
+        : QObject(container), m_container(container), m_onSync(std::move(onSync))
+    {
+        if (m_container) m_container->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_container
+            && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+            if (m_onSync) m_onSync();
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QWidget *m_container = nullptr;
+    std::function<void()> m_onSync;
+};
+
+class LayoutSoloPeekController final : public QObject
+{
+public:
+    LayoutSoloPeekController(UiKit::FrostedPanel *panel, QWidget *host)
+        : QObject(panel), m_panel(panel), m_host(host)
+    {
+        m_restoreTimer = new QTimer(this);
+        m_restoreTimer->setSingleShot(true);
+        m_restoreTimer->setInterval(5000);
+        connect(m_restoreTimer, &QTimer::timeout, this, [this] { exitSolo(); });
+    }
+
+    void setPanelWidgets(const QList<QWidget *> &widgets)
+    {
+        m_allWidgets = widgets;
+        for (QWidget *w : m_allWidgets) {
+            if (!w) continue;
+            QSizePolicy sp = w->sizePolicy();
+            sp.setRetainSizeWhenHidden(true);
+            w->setSizePolicy(sp);
+        }
+    }
+
+    void attachSpinBox(QAbstractSpinBox *spin)
+    {
+        if (!spin) return;
+        spin->installEventFilter(this);
+        if (auto *edit = spin->findChild<QLineEdit *>()) {
+            edit->installEventFilter(this);
+            connect(edit, &QLineEdit::textEdited, this, [this, spin] {
+                enterSolo(spin);
+            });
+        }
+        if (auto *intSpin = qobject_cast<QSpinBox *>(spin)) {
+            connect(intSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this, spin] {
+                if (isFocused(spin)) enterSolo(spin);
+            });
+        } else if (auto *dblSpin = qobject_cast<QDoubleSpinBox *>(spin)) {
+            connect(dblSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, spin] {
+                if (isFocused(spin)) enterSolo(spin);
+            });
+        }
+    }
+
+    void enterSolo(QAbstractSpinBox *spin)
+    {
+        if (!spin || !m_panel || (m_host && !m_host->isVisible()) || !m_panel->isVisible())
+            return;
+        m_soloActive = true;
+        m_activeSpin = spin;
+        m_panel->setGhostMode(true);
+        for (QWidget *w : m_allWidgets) {
+            if (w) w->setVisible(w == spin);
+        }
+        m_restoreTimer->start(5000);
+        m_panel->update();
+        if (m_host) m_host->update();
+    }
+
+    void exitSolo()
+    {
+        m_restoreTimer->stop();
+        if (!m_soloActive) return;
+        m_soloActive = false;
+        m_activeSpin = nullptr;
+        if (m_panel) m_panel->setGhostMode(false);
+        for (QWidget *w : m_allWidgets) {
+            if (w) w->setVisible(true);
+        }
+        if (m_panel) m_panel->update();
+        if (m_host) m_host->update();
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox *>(watched);
+        if (!spin && watched)
+            spin = qobject_cast<QAbstractSpinBox *>(watched->parent());
+        if (!spin) return QObject::eventFilter(watched, event);
+
+        if (event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent *>(event)->key();
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+                if (m_soloActive) {
+                    spin->interpretText();
+                    exitSolo();
+                    return true;
+                }
+            } else if (key == Qt::Key_Escape) {
+                if (m_soloActive) {
+                    exitSolo();
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::Wheel) {
+            if (isFocused(spin) && m_panel && m_panel->isVisible() && (!m_host || m_host->isVisible()))
+                enterSolo(spin);
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    static bool isFocused(QAbstractSpinBox *spin)
+    {
+        if (!spin) return false;
+        QWidget *fw = QApplication::focusWidget();
+        return spin->hasFocus() || (fw && spin->isAncestorOf(fw));
+    }
+
+    UiKit::FrostedPanel *m_panel = nullptr;
+    QWidget *m_host = nullptr;
+    QList<QWidget *> m_allWidgets;
+    QAbstractSpinBox *m_activeSpin = nullptr;
+    QTimer *m_restoreTimer = nullptr;
+    bool m_soloActive = false;
+};
+} // namespace
 
 static void setSpin(QSpinBox *s, int v, int min, int max)
 {
@@ -47,100 +196,104 @@ void MainWindow::buildBadgePage()
     {
         auto *w = new QWidget;
         auto *root = new QHBoxLayout(w);
+        root->setContentsMargins(8, 8, 8, 8);
+        root->setSpacing(6);
         auto *pageSplit = new QSplitter(Qt::Horizontal);
         pageSplit->setChildrenCollapsible(false);
-        pageSplit->setHandleWidth(7);
+        pageSplit->setHandleWidth(4);
 
         // --- 左侧: 筛选选择器 + 列表 ---
         auto *leftBox = new QWidget;
         auto *leftL = new QVBoxLayout(leftBox);
-        leftL->setContentsMargins(4, 4, 4, 4);
+        leftL->setContentsMargins(0, 0, 4, 0);
+        leftL->setSpacing(6);
 
-        auto *filterGrp = new QGroupBox(QStringLiteral("选择与设置"));
-        auto *fl = new QFormLayout(filterGrp);
-        auto *selectorPanel = new QGroupBox(QStringLiteral("筛选选择器"));
-        auto *sl = new QFormLayout(selectorPanel);
-        m_badgeDeptCombo = new QComboBox; m_badgeDeptCombo->setMinimumWidth(220);
-        m_badgeClassCombo = new QComboBox; m_badgeClassCombo->setMinimumWidth(220);
-        m_badgeNameCombo = new QComboBox; m_badgeNameCombo->setMinimumWidth(220);
+        auto *filterSection = new UiKit::CollapsibleSection(QStringLiteral("筛选"), true);
+        auto *fl = new QFormLayout(filterSection->contentWidget());
+        fl->setContentsMargins(10, 8, 10, 8);
+        fl->setSpacing(6);
+        m_badgeDeptCombo = new QComboBox;
+        m_badgeClassCombo = new QComboBox;
+        m_badgeNameCombo = new QComboBox;
         m_badgeDeptCombo->setEditable(true);
         m_badgeClassCombo->setEditable(true);
+        m_badgeNameCombo->setEditable(true);
         auto *badgeDeptTagEdit = new BadgeTagLineEdit(m_badgeDeptCombo);
         auto *badgeClassTagEdit = new BadgeTagLineEdit(m_badgeClassCombo);
+        auto *badgeNameTagEdit = new BadgeTagLineEdit(m_badgeNameCombo);
         m_badgeDeptCombo->setLineEdit(badgeDeptTagEdit);
         m_badgeClassCombo->setLineEdit(badgeClassTagEdit);
+        m_badgeNameCombo->setLineEdit(badgeNameTagEdit);
         // 下拉支持直接输入文字过滤候选
         enableComboFilter(m_badgeDeptCombo);
         enableComboFilter(m_badgeClassCombo);
         enableComboFilter(m_badgeNameCombo);
-        m_badgeDeptCombo->lineEdit()->setPlaceholderText(QStringLiteral("全部专业部"));
-        m_badgeClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("全部班级"));
-        m_badgeNameCombo->lineEdit()->setPlaceholderText(QStringLiteral(" 全部姓名"));
+        m_badgeDeptCombo->lineEdit()->setPlaceholderText(QStringLiteral("全部专业部（逗号分隔多选）"));
+        m_badgeClassCombo->lineEdit()->setPlaceholderText(QStringLiteral("全部班级（逗号分隔多选）"));
+        m_badgeNameCombo->lineEdit()->setPlaceholderText(QStringLiteral("全部姓名（逗号分隔多选）"));
         m_badgeDeptCombo->lineEdit()->setClearButtonEnabled(false);
         m_badgeClassCombo->lineEdit()->setClearButtonEnabled(false);
-        m_badgeNameCombo->lineEdit()->setClearButtonEnabled(true);
-        sl->addRow(QStringLiteral("专业部:"), m_badgeDeptCombo);
-        sl->addRow(QStringLiteral("班级:"), m_badgeClassCombo);
-        sl->addRow(QStringLiteral("姓名:"), m_badgeNameCombo);
+        m_badgeNameCombo->lineEdit()->setClearButtonEnabled(false);
+        fl->addRow(QStringLiteral("专业部:"), m_badgeDeptCombo);
+        fl->addRow(QStringLiteral("班级:"), m_badgeClassCombo);
+        fl->addRow(QStringLiteral("姓名:"), m_badgeNameCombo);
         auto *rowBoarding = new QHBoxLayout;
+        rowBoarding->setSpacing(8);
         m_chkDay = new QCheckBox(QStringLiteral("走读")); m_chkDay->setChecked(false);
         m_chkBoard = new QCheckBox(QStringLiteral("住宿")); m_chkBoard->setChecked(false);
-        rowBoarding->addWidget(new QLabel(QStringLiteral("住宿类型:")));
         rowBoarding->addWidget(m_chkDay);
         rowBoarding->addWidget(m_chkBoard);
         rowBoarding->addStretch(1);
         auto *clearBadgeFiltersBtn = new QPushButton(QStringLiteral("清除筛选"));
         clearBadgeFiltersBtn->setToolTip(QStringLiteral("清除专业部、班级、姓名、住宿类型及关键字筛选"));
-        clearBadgeFiltersBtn->setMaximumWidth(84);
         rowBoarding->addWidget(clearBadgeFiltersBtn);
-        sl->addRow(rowBoarding);
+        fl->addRow(QStringLiteral("住宿类型:"), rowBoarding);
         // 关键字模糊搜索: 输入即过滤 (姓名/班级/专业部), 支持空格分隔多词组合
         m_badgeSearchEdit = new QLineEdit;
         m_badgeSearchEdit->setPlaceholderText(QStringLiteral("输入关键字实时过滤，空格分隔多词(如: 计 张)"));
         m_badgeSearchEdit->setClearButtonEnabled(true);
-        sl->addRow(QStringLiteral("关键字:"), m_badgeSearchEdit);
-        fl->addRow(selectorPanel);
+        fl->addRow(QStringLiteral("关键字:"), m_badgeSearchEdit);
 
         m_photoDirEdit = new QLineEdit;
         m_photoDirEdit->setPlaceholderText(QStringLiteral("照片目录(可留空)"));
-        m_browsePhotoBtn = new QPushButton(QStringLiteral("浏览.."));
+        m_browsePhotoBtn = new QPushButton(QStringLiteral("浏览…"));
         auto *rowPhoto = new QHBoxLayout;
+        rowPhoto->setSpacing(6);
         rowPhoto->addWidget(m_photoDirEdit, 1);
         rowPhoto->addWidget(m_browsePhotoBtn);
         fl->addRow(QStringLiteral("照片目录:"), rowPhoto);
 
-        leftL->addWidget(filterGrp);
+        leftL->addWidget(filterSection);
 
         // 胸卡列表
         m_badgeTable = new QTableWidget(0, 6);
-        preserveTableStatusOnSelection(m_badgeTable);
         m_badgeTable->setHorizontalHeaderLabels({
-            QStringLiteral("选"), QStringLiteral("姓名"), QStringLiteral("班级"),
+            QStringLiteral("勾选"), QStringLiteral("姓名"), QStringLiteral("班级"),
             QStringLiteral("专业部"), QStringLiteral("性别"), QStringLiteral("走读/住宿")
         });
-        m_badgeTable->verticalHeader()->setVisible(false);
         // 单元格级选择: 支持单独选中某个值, 配合右键/滑动批量操作
         m_badgeTable->setSelectionBehavior(QAbstractItemView::SelectItems);
         m_badgeTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        m_badgeTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_badgeTable->setContextMenuPolicy(Qt::CustomContextMenu);
-        auto *badgeHeader = m_badgeTable->horizontalHeader();
-        badgeHeader->setSectionResizeMode(QHeaderView::Interactive);
-        badgeHeader->setMinimumSectionSize(40);
-        badgeHeader->setStretchLastSection(true);
-        const int badgeWidths[] = {45, 110, 150, 150, 65, 100};
-        for (int column = 0; column < m_badgeTable->columnCount(); ++column)
-            m_badgeTable->setColumnWidth(column, badgeWidths[column]);
+        const QVector<UiKit::ColumnSpec> badgeSpecs = {
+            {0, 38, 0, 38},
+            {1, 72, 16},
+            {2, 105, 24},
+            {3, 105, 24},
+            {4, 48, 10},
+            {5, 72, 16},
+        };
+        UiKit::configureTable(m_badgeTable, badgeSpecs, true);
         m_badgeTable->setSortingEnabled(true);
         m_badgeTable->horizontalHeader()->setSectionsClickable(true);
         m_badgeTable->horizontalHeader()->setSortIndicatorShown(true);
         m_badgeTable->horizontalHeader()->setSortIndicator(1, Qt::AscendingOrder);
         m_badgeTable->sortItems(1, Qt::AscendingOrder);
-        enableCheckableHeaderToggle(m_badgeTable);
         leftL->addWidget(m_badgeTable, 1);
 
         // 底部按钮
         auto *btnRow1 = new QHBoxLayout;
+        btnRow1->setSpacing(6);
         m_selectAllBadge = new QPushButton(QStringLiteral("全选"));
         m_clearBadge = new QPushButton(QStringLiteral("清空选择"));
         m_batchEditBtn = new QPushButton(QStringLiteral("编辑学生"));
@@ -154,20 +307,42 @@ void MainWindow::buildBadgePage()
         btnRow1->addWidget(photoRecognition);
         m_exportSelectedBtn = new QPushButton(QStringLiteral("导出选中"));
         m_printBtn = new QPushButton(QStringLiteral("打印"));
+        UiKit::setButtonVariant(m_printBtn, QStringLiteral("primary"));
         btnRow1->addWidget(m_exportSelectedBtn);
         btnRow1->addWidget(m_printBtn);
         leftL->addLayout(btnRow1);
 
-        // --- 右侧: 版面设置 + 预览 ---
+        // --- 右侧: 固定风格标题栏 + 悬浮透光版面参数面板 + 全高预览 ---
         auto *rightBox = new QWidget;
         auto *rightL = new QVBoxLayout(rightBox);
-        rightL->setContentsMargins(4, 4, 4, 4);
+        rightL->setContentsMargins(4, 0, 0, 0);
+        rightL->setSpacing(6);
 
-        auto *grp = new QGroupBox(QStringLiteral("版面与预览"));
-        auto *grpL = new QVBoxLayout(grp);
+        auto *layoutHeaderFrame = new QFrame;
+        UiKit::setRole(layoutHeaderFrame, QStringLiteral("sectionCard"));
+        auto *layoutHeaderL = new QVBoxLayout(layoutHeaderFrame);
+        layoutHeaderL->setContentsMargins(0, 0, 0, 0);
+        layoutHeaderL->setSpacing(0);
+        auto *layoutToggleBtn = new QPushButton(QStringLiteral("▸  版面参数"), layoutHeaderFrame);
+        layoutToggleBtn->setObjectName(QStringLiteral("badgeLayoutToggleButton"));
+        layoutToggleBtn->setFlat(true);
+        layoutToggleBtn->setCheckable(true);
+        layoutToggleBtn->setCursor(Qt::PointingHandCursor);
+        UiKit::setRole(layoutToggleBtn, QStringLiteral("sectionHeader"));
+        layoutHeaderL->addWidget(layoutToggleBtn);
+        rightL->addWidget(layoutHeaderFrame);
 
-        auto *layoutGrp = new QGroupBox(QStringLiteral("版面设置"));
-        auto *layoutSettings = new QVBoxLayout(layoutGrp);
+        auto *overlayClip = new QWidget(rightBox);
+        overlayClip->setObjectName(QStringLiteral("badgeLayoutOverlayClip"));
+        overlayClip->setAttribute(Qt::WA_StyledBackground, false);
+        overlayClip->setAutoFillBackground(false);
+        overlayClip->hide();
+
+        auto *layoutOverlay = new UiKit::FrostedPanel(overlayClip);
+        layoutOverlay->setObjectName(QStringLiteral("badgeLayoutFrostedPanel"));
+        auto *layoutSettings = new QVBoxLayout(layoutOverlay);
+        layoutSettings->setContentsMargins(12, 10, 12, 10);
+        layoutSettings->setSpacing(6);
         auto *fields = new QGridLayout;
         fields->setHorizontalSpacing(10);
         fields->setVerticalSpacing(6);
@@ -208,23 +383,20 @@ void MainWindow::buildBadgePage()
         }
         m_cardWidthEdit->setRange(BadgeCardSize::minSide, BadgeCardSize::maxWidth);
         m_cardHeightEdit->setRange(BadgeCardSize::minSide, BadgeCardSize::maxHeight);
-        for (auto *combo : {m_bgModeCombo, m_layoutPresetCombo, m_cardSizeCombo}) {
-            combo->setStyleSheet(QStringLiteral(
-                "QComboBox { background: palette(base); color: palette(text);"
-                " border: 1px solid palette(mid); border-radius: 3px; padding: 0 5px; }"
-                "QComboBox:focus { border-color: palette(highlight); }"));
-        }
         const int fieldHeight = std::max({m_photoXEdit->sizeHint().height(),
                                           m_bgModeCombo->sizeHint().height(),
                                           m_layoutPresetCombo->sizeHint().height()});
-        auto addField = [fieldHeight](QGridLayout *grid, int row, int column,
-                                      const QString &title, QWidget *field, int span = 1) {
+        QList<QWidget *> panelWidgets;
+        auto addField = [fieldHeight, &panelWidgets](QGridLayout *grid, int row, int column,
+                                                     const QString &title, QWidget *field, int span = 1) {
             auto *label = new QLabel(title);
             label->setBuddy(field);
             field->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
             field->setMinimumHeight(fieldHeight);
             grid->addWidget(label, row, column);
             grid->addWidget(field, row, column + 1, 1, span);
+            panelWidgets.append(label);
+            panelWidgets.append(field);
         };
         addField(fields, 0, 0, QStringLiteral("卡片尺寸"), m_cardSizeCombo, 3);
         addField(fields, 1, 0, QStringLiteral("卡片宽度"), m_cardWidthEdit);
@@ -266,14 +438,36 @@ void MainWindow::buildBadgePage()
             actions->addWidget(button, 1);
         presets->addLayout(actions, 1, 1, 1, 4);
         layoutSettings->addLayout(presets);
+        for (auto *button : {savePresetBtn, loadPresetBtn, delPresetBtn,
+                             exportPresetCodeBtn, importPresetCodeBtn})
+            panelWidgets.append(button);
+        layoutOverlay->show();
 
-        grpL->addWidget(layoutGrp);
+        auto *soloController = new LayoutSoloPeekController(layoutOverlay, overlayClip);
+        soloController->setPanelWidgets(panelWidgets);
+        for (QAbstractSpinBox *s : {static_cast<QAbstractSpinBox *>(m_cardWidthEdit),
+                                    static_cast<QAbstractSpinBox *>(m_cardHeightEdit),
+                                    static_cast<QAbstractSpinBox *>(m_photoXEdit),
+                                    static_cast<QAbstractSpinBox *>(m_photoYEdit),
+                                    static_cast<QAbstractSpinBox *>(m_photoWEdit),
+                                    static_cast<QAbstractSpinBox *>(m_photoHEdit),
+                                    static_cast<QAbstractSpinBox *>(m_deptXEdit),
+                                    static_cast<QAbstractSpinBox *>(m_deptYEdit),
+                                    static_cast<QAbstractSpinBox *>(m_classXEdit),
+                                    static_cast<QAbstractSpinBox *>(m_classYEdit),
+                                    static_cast<QAbstractSpinBox *>(m_nameXEdit),
+                                    static_cast<QAbstractSpinBox *>(m_nameYEdit),
+                                    static_cast<QAbstractSpinBox *>(m_nameSizeEdit),
+                                    static_cast<QAbstractSpinBox *>(m_deptSizeEdit),
+                                    static_cast<QAbstractSpinBox *>(m_classSizeEdit)}) {
+            soloController->attachSpinBox(s);
+        }
 
-        // 预览
+        // 预览（独占右侧全部高度）
         m_badgePreview = new BadgeTransformPreview;
         m_badgePreview->setAlignment(Qt::AlignCenter);
-        m_badgePreview->setMinimumSize(500, 740);
-        m_badgePreview->setStyleSheet(QStringLiteral("QLabel { background-color: #444; }"));
+        m_badgePreview->setMinimumSize(320, 320);
+        UiKit::setRole(m_badgePreview, QStringLiteral("canvas"));
         m_badgePreview->setText(QStringLiteral("选择或勾选学生后自动显示胸卡预览"));
         m_badgePreview->setToolTip(QStringLiteral("拖动元素调整位置，拖动控制点缩放。按住 Shift 对齐。"));
         m_badgePreview->setElementCallback([this, original = BadgeLayout{}, dragging = false]
@@ -336,7 +530,94 @@ void MainWindow::buildBadgePage()
         scroll->setWidget(m_badgePreview);
         scroll->setWidgetResizable(false);
         scroll->setAlignment(Qt::AlignCenter);
-        grpL->addWidget(scroll, 1);
+        rightL->addWidget(scroll, 1);
+
+        auto calcFullOverlayHeight = [rightBox, layoutHeaderFrame, layoutOverlay]() {
+            const QRect hr = layoutHeaderFrame->geometry();
+            return qMin(layoutOverlay->sizeHint().height(),
+                        qMax(160, rightBox->height() - hr.bottom() - 10));
+        };
+        auto syncOverlayGeometry = [layoutHeaderFrame, overlayClip, layoutOverlay, calcFullOverlayHeight](int visibleH) {
+            const QRect hr = layoutHeaderFrame->geometry();
+            const int availW = qMax(240, hr.width());
+            const int fullH = calcFullOverlayHeight();
+            const int clampedH = qBound(0, visibleH, fullH);
+            overlayClip->setGeometry(hr.x(), hr.bottom() + 2, availW, clampedH);
+            layoutOverlay->setGeometry(0, clampedH - fullH, availW, fullH);
+            overlayClip->raise();
+        };
+        auto *overlayAnim = new QVariantAnimation(overlayClip);
+        connect(overlayAnim, &QVariantAnimation::valueChanged, overlayClip,
+                [syncOverlayGeometry](const QVariant &val) {
+                    syncOverlayGeometry(val.toInt());
+                });
+        connect(overlayAnim, &QVariantAnimation::finished, overlayClip,
+                [layoutToggleBtn, overlayClip]() {
+                    if (!layoutToggleBtn->isChecked()) overlayClip->hide();
+                });
+        connect(layoutToggleBtn, &QPushButton::toggled, overlayClip,
+                [layoutToggleBtn, overlayClip, overlayAnim, calcFullOverlayHeight,
+                 syncOverlayGeometry, soloController](bool open) {
+                    layoutToggleBtn->setText(open ? QStringLiteral("▾  版面参数")
+                                                    : QStringLiteral("▸  版面参数"));
+                    const int fullH = calcFullOverlayHeight();
+                    overlayAnim->stop();
+                    const int dur = open ? UiKit::scaledDuration(220, 110)
+                                         : UiKit::scaledDuration(180, 95);
+                    if (!open) soloController->exitSolo();
+                    if (dur <= 0) {
+                        syncOverlayGeometry(open ? fullH : 0);
+                        overlayClip->setVisible(open);
+                        if (open) overlayClip->raise();
+                        return;
+                    }
+                    if (open) {
+                        const int startH = overlayClip->isVisible() ? overlayClip->height() : 0;
+                        syncOverlayGeometry(startH);
+                        overlayClip->show();
+                        overlayClip->raise();
+                        overlayAnim->setDuration(dur);
+                        overlayAnim->setEasingCurve(QEasingCurve::OutCubic);
+                        overlayAnim->setStartValue(startH);
+                        overlayAnim->setEndValue(fullH);
+                    } else {
+                        overlayAnim->setDuration(dur);
+                        overlayAnim->setEasingCurve(QEasingCurve::InOutCubic);
+                        overlayAnim->setStartValue(overlayClip->isVisible() ? overlayClip->height() : 0);
+                        overlayAnim->setEndValue(0);
+                    }
+                    overlayAnim->start();
+                });
+        new FloatingOverlayFilter(rightBox, [layoutToggleBtn, overlayAnim, calcFullOverlayHeight, syncOverlayGeometry] {
+            if (layoutToggleBtn->isChecked() && overlayAnim->state() != QAbstractAnimation::Running)
+                syncOverlayGeometry(calcFullOverlayHeight());
+        });
+        if (qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_BADGE_LAYOUT_OPEN")) {
+            QTimer::singleShot(300, layoutToggleBtn,
+                               [layoutToggleBtn, overlayClip, overlayAnim,
+                                calcFullOverlayHeight, syncOverlayGeometry] {
+                const QSignalBlocker blocker(layoutToggleBtn);
+                layoutToggleBtn->setChecked(true);
+                layoutToggleBtn->setText(QStringLiteral("▾  版面参数"));
+                overlayAnim->stop();
+                overlayClip->show();
+                syncOverlayGeometry(calcFullOverlayHeight());
+            });
+        }
+
+        // Tab 焦点优化：跳过次要辅助按钮
+        for (QWidget *w : {static_cast<QWidget *>(clearBadgeFiltersBtn),
+                           static_cast<QWidget *>(m_browsePhotoBtn),
+                           static_cast<QWidget *>(m_selectAllBadge),
+                           static_cast<QWidget *>(m_clearBadge),
+                           static_cast<QWidget *>(savePresetBtn),
+                           static_cast<QWidget *>(loadPresetBtn),
+                           static_cast<QWidget *>(delPresetBtn),
+                           static_cast<QWidget *>(exportPresetCodeBtn),
+                           static_cast<QWidget *>(importPresetCodeBtn),
+                           static_cast<QWidget *>(layoutToggleBtn)}) {
+            UiKit::setTabStop(w, false);
+        }
         m_badgeZoomOverlay = new BadgeZoomOverlay(scroll->viewport());
         m_badgeZoomOverlay->setZoomChangedCallback([this](int percent) {
             m_badgePreviewZoom = percent;
@@ -349,8 +630,6 @@ void MainWindow::buildBadgePage()
                 QApplication::sendEvent(viewport, &enter);
             });
         }
-
-        rightL->addWidget(grp, 1);
 
         pageSplit->addWidget(leftBox);
         pageSplit->addWidget(rightBox);
@@ -380,9 +659,18 @@ void MainWindow::buildBadgePage()
                     m_badgeClassCombo->blockSignals(false);
                     badgeClassTagEdit->addTag(value);
                 });
-        connect(m_badgeNameCombo, QOverload<int>::of(&QComboBox::activated), this, &MainWindow::onBadgeNameChanged);
+        connect(m_badgeNameCombo, QOverload<int>::of(&QComboBox::activated), this,
+                [this, badgeNameTagEdit](int index) {
+                    const QString value = m_badgeNameCombo->itemData(index).toString();
+                    m_badgeNameCombo->blockSignals(true);
+                    m_badgeNameCombo->setCurrentIndex(-1);
+                    m_badgeNameCombo->clearEditText();
+                    m_badgeNameCombo->blockSignals(false);
+                    badgeNameTagEdit->addTag(value);
+                });
         badgeDeptTagEdit->setTagsChangedCallback([this] { onBadgeDeptChanged(); });
         badgeClassTagEdit->setTagsChangedCallback([this] { onBadgeClassChanged(); });
+        badgeNameTagEdit->setTagsChangedCallback([this] { onBadgeNameChanged(); });
         connect(badgeDeptTagEdit, &QLineEdit::returnPressed, this, [badgeDeptTagEdit] {
             if (!badgeDeptTagEdit->text().trimmed().isEmpty())
                 badgeDeptTagEdit->addTag(badgeDeptTagEdit->text());
@@ -390,6 +678,10 @@ void MainWindow::buildBadgePage()
         connect(badgeClassTagEdit, &QLineEdit::returnPressed, this, [badgeClassTagEdit] {
             if (!badgeClassTagEdit->text().trimmed().isEmpty())
                 badgeClassTagEdit->addTag(badgeClassTagEdit->text());
+        });
+        connect(badgeNameTagEdit, &QLineEdit::returnPressed, this, [badgeNameTagEdit] {
+            if (!badgeNameTagEdit->text().trimmed().isEmpty())
+                badgeNameTagEdit->addTag(badgeNameTagEdit->text());
         });
         connect(m_chkDay, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state){
             if (state == Qt::Checked) {
@@ -410,6 +702,7 @@ void MainWindow::buildBadgePage()
         connect(clearBadgeFiltersBtn, &QPushButton::clicked, this, [this] {
             if (auto *tags = comboTagEdit(m_badgeDeptCombo)) tags->clearTags(false);
             if (auto *tags = comboTagEdit(m_badgeClassCombo)) tags->clearTags(false);
+            if (auto *tags = comboTagEdit(m_badgeNameCombo)) tags->clearTags(false);
             for (QComboBox *combo : {m_badgeDeptCombo, m_badgeClassCombo, m_badgeNameCombo}) {
                 combo->blockSignals(true);
                 combo->setCurrentIndex(-1);

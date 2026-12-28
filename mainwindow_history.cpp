@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "uikit.h"
 
 #include <QAction>
 #include <QApplication>
@@ -1058,12 +1059,6 @@ void MainWindow::onRestorePoints()
     dialog.setWindowTitle(QStringLiteral("人员还原点与时间支线"));
     dialog.resize(1080, 650);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *hint = new QLabel(QStringLiteral(
-        "从上向下表示时间推进。节点只在最近支线内展开；Ctrl + 滚轮缩放视图。"
-        "左侧支线圆点左键定位、右键管理。"),
-        &dialog);
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
     auto *scene = new QGraphicsScene(&dialog);
     auto *view = new HistoryGraphView(scene, &dialog);
     QTimer::singleShot(0, view, [view] { view->syncRefreshRate(); });
@@ -1121,30 +1116,21 @@ void MainWindow::onRestorePoints()
                                                : QColor(QStringLiteral("#edf0fa")));
     view->setBackgroundBrush(canvasGradient);
     view->setFrameShape(QFrame::NoFrame);
-    view->setStyleSheet(QStringLiteral("QGraphicsView{border-radius:14px;border:1px solid %1;}")
-                            .arg(historyDark ? QStringLiteral("#343a4d") : QStringLiteral("#d9deef")));
+    UiKit::setRole(view, QStringLiteral("canvas"));
     layout->addWidget(view, 1);
     auto *details = new QLabel(QStringLiteral("请选择一个时间节点"), &dialog);
     details->setWordWrap(true);
     details->setMinimumHeight(48);
     details->setObjectName(QStringLiteral("historyNodeDetails"));
-    details->setStyleSheet(QStringLiteral(
-        "QLabel#historyNodeDetails{padding:10px 14px;border:0;border-radius:11px;background:palette(alternate-base);}"));
+    UiKit::setRole(details, QStringLiteral("card"));
+    details->setContentsMargins(10, 8, 10, 8);
     layout->addWidget(details);
-    auto *actions = new QHBoxLayout;
     auto *restoreButton = new QPushButton(QStringLiteral("还原到此时间点（新支线）"), &dialog);
     auto *revertButton = new QPushButton(QStringLiteral("撤回此操作"), &dialog);
     auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
-    restoreButton->setStyleSheet(QStringLiteral(
-        "QPushButton{padding:7px 14px;border:0;border-radius:8px;background:#557cff;color:white;font-weight:600;}"
-        "QPushButton:hover{background:#6c8dff;}QPushButton:pressed{background:#4267dd;}"));
-    revertButton->setStyleSheet(QStringLiteral("QPushButton{padding:7px 13px;border-radius:8px;}"));
-    closeButton->setStyleSheet(QStringLiteral("QPushButton{padding:7px 18px;border-radius:8px;}"));
-    actions->addWidget(restoreButton);
-    actions->addWidget(revertButton);
-    actions->addStretch();
-    actions->addWidget(closeButton);
-    layout->addLayout(actions);
+    UiKit::setButtonVariant(restoreButton, QStringLiteral("primary"));
+    layout->addWidget(UiKit::makeDialogFooter(restoreButton, closeButton, {revertButton}));
+    UiKit::polishDialog(&dialog);
 
     auto actionText = [](const QString &action) -> QString {
         if (action == QStringLiteral("baseline")) return QStringLiteral("初始完整基线");

@@ -11,6 +11,9 @@ QString typeId(Type t)
     switch (t) {
     case Type::Hello:          return QStringLiteral("hello");
     case Type::Welcome:        return QStringLiteral("welcome");
+    case Type::AuthPending:    return QStringLiteral("auth_pending");
+    case Type::AuthConfirm:    return QStringLiteral("auth_confirm");
+    case Type::AuthRejected:   return QStringLiteral("auth_rejected");
     case Type::SyncRequest:    return QStringLiteral("sync_request");
     case Type::SyncStatus:     return QStringLiteral("sync_status");
     case Type::GetClasses:     return QStringLiteral("get_classes");
@@ -35,6 +38,9 @@ Type typeFromId(const QString &s)
 {
     if (s == QStringLiteral("hello"))          return Type::Hello;
     if (s == QStringLiteral("welcome"))        return Type::Welcome;
+    if (s == QStringLiteral("auth_pending"))   return Type::AuthPending;
+    if (s == QStringLiteral("auth_confirm"))   return Type::AuthConfirm;
+    if (s == QStringLiteral("auth_rejected"))  return Type::AuthRejected;
     if (s == QStringLiteral("sync_request"))   return Type::SyncRequest;
     if (s == QStringLiteral("sync_status"))    return Type::SyncStatus;
     if (s == QStringLiteral("get_classes"))    return Type::GetClasses;
@@ -150,6 +156,31 @@ QJsonObject makeWelcome(int proto, const QString &serverTime)
     o.insert(QStringLiteral("type"), typeId(Type::Welcome));
     o.insert(QStringLiteral("proto"), proto);
     o.insert(QStringLiteral("server_time"), serverTime);
+    return o;
+}
+
+QJsonObject makeAuthPending(const QString &code, const QString &masterName)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("type"), typeId(Type::AuthPending));
+    o.insert(QStringLiteral("code"), code);
+    o.insert(QStringLiteral("master_name"), masterName);
+    return o;
+}
+
+QJsonObject makeAuthConfirm(const QString &code)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("type"), typeId(Type::AuthConfirm));
+    o.insert(QStringLiteral("code"), code);
+    return o;
+}
+
+QJsonObject makeAuthRejected(const QString &reason)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("type"), typeId(Type::AuthRejected));
+    o.insert(QStringLiteral("reason"), reason);
     return o;
 }
 

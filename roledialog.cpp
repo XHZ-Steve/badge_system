@@ -1,9 +1,9 @@
 #include "roledialog.h"
 #include "networkaddresses.h"
+#include "uikit.h"
 
 #include <QFormLayout>
 #include <QGroupBox>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -16,27 +16,29 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int &slave
                QWidget *parent)
         : QDialog(parent), m_role(role), m_slaveHost(slaveHost), m_slavePort(slavePort)
     {
-        setWindowTitle(QStringLiteral("选择本机角色"));
+        setWindowTitle(QStringLiteral("选择角色"));
         setMinimumWidth(420);
 
         auto *vl = new QVBoxLayout(this);
 
         auto *roleGrp = new QGroupBox(QStringLiteral("角色"));
         auto *rl = new QVBoxLayout(roleGrp);
-        m_rbMaster = new QRadioButton(QStringLiteral("管理端 — 接收登记信息、管理人员档案并打印胸卡"));
-        m_rbSlave  = new QRadioButton(QStringLiteral("登记端 — 登记或导入学生信息并提交打印任务"));
+        m_rbMaster = new QRadioButton(QStringLiteral("管理端"));
+        m_rbSlave  = new QRadioButton(QStringLiteral("登记端"));
         rl->addWidget(m_rbMaster);
         if (!masterAvailable) {
             m_rbMaster->setEnabled(false);
-            auto *hint = new QLabel(QStringLiteral("管理端已在运行，本次不可重复选择"));
-            hint->setStyleSheet(QStringLiteral("color:#e5484d;font-size:11px;margin-left:22px;"));
+            auto *hint = new QLabel(QStringLiteral("管理端已在运行"));
+            hint->setContentsMargins(22, 0, 0, 0);
+            UiKit::setTone(hint, QStringLiteral("errorSmall"));
             rl->addWidget(hint);
         }
         rl->addWidget(m_rbSlave);
         if (!slaveAvailable) {
             m_rbSlave->setEnabled(false);
-            auto *hint = new QLabel(QStringLiteral("登记端已在运行，本次不可重复选择"));
-            hint->setStyleSheet(QStringLiteral("color:#e5484d;font-size:11px;margin-left:22px;"));
+            auto *hint = new QLabel(QStringLiteral("登记端已在运行"));
+            hint->setContentsMargins(22, 0, 0, 0);
+            UiKit::setTone(hint, QStringLiteral("errorSmall"));
             rl->addWidget(hint);
         }
         vl->addWidget(roleGrp);
@@ -47,7 +49,7 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int &slave
         m_localIpLabel = new QLabel;
         m_localIpLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         ml->addRow(QStringLiteral("登记端连接地址"), m_localIpLabel);
-        ml->addRow(QStringLiteral("端口:"), new QLabel(QStringLiteral("%1（设置中可修改）").arg(masterPort)));
+        ml->addRow(QStringLiteral("端口:"), new QLabel(QString::number(masterPort)));
         vl->addWidget(masterGrp);
 
         // 从机设置: 只需填写主机 IP, 端口只读显示
@@ -56,29 +58,13 @@ RoleDialog::RoleDialog(int &role, int masterPort, QString &slaveHost, int &slave
         m_hostEdit = new QLineEdit(m_slaveHost);
         m_hostEdit->setPlaceholderText(QStringLiteral("192.168.1.100:17777"));
         sl->addRow(QStringLiteral("管理端地址"), m_hostEdit);
-        sl->addRow(QStringLiteral("端口:"), new QLabel(QStringLiteral("%1（设置中可修改）").arg(slavePort)));
+        sl->addRow(QStringLiteral("端口:"), new QLabel(QString::number(slavePort)));
         vl->addWidget(slaveGrp);
 
-        auto *tip = new QLabel(QStringLiteral(
-            "说明:\n"
-            " • 管理端连接打印机，负责人员管理、任务审核与胸卡打印\n"
-            " • 登记端用于采集信息，可部署多台，提交后自动进入管理端队列\n"
-            " • 两端需使用相同端口，登记端填写管理端 IP 后即可连接\n"
-            " • 两台电脑需在同一局域网, 记得放行 Windows 防火墙端口"));
-        tip->setWordWrap(true);
-        tip->setStyleSheet(QStringLiteral("color:#888;font-size:11px;"));
-        vl->addWidget(tip);
-
-        auto *btnRow = new QHBoxLayout;
-        auto *okBtn = new QPushButton(QStringLiteral("确  定"));
-        okBtn->setStyleSheet(QStringLiteral("font-weight:bold;padding:6px 24px;"));
-        okBtn->setDefault(true);   // 回车即确认, 提升操作流畅度
-        okBtn->setAutoDefault(true);
+        auto *okBtn = new QPushButton(QStringLiteral("确定"));
         auto *cancelBtn = new QPushButton(QStringLiteral("取消"));
-        btnRow->addStretch();
-        btnRow->addWidget(okBtn);
-        btnRow->addWidget(cancelBtn);
-        vl->addLayout(btnRow);
+        vl->addWidget(UiKit::makeDialogFooter(okBtn, cancelBtn));
+        UiKit::polishDialog(this);
 
         // 按角色互斥启停设置组; 主机时自动刷新本机 IP
         auto syncGroups = [this, masterGrp, slaveGrp, masterPort]{

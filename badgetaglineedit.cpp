@@ -7,6 +7,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QTimer>
 #include <utility>
 
@@ -14,6 +15,29 @@ BadgeTagLineEdit::BadgeTagLineEdit(QWidget *parent) : QLineEdit(parent)
 {
     setMouseTracking(true);
     updateTagGeometry();
+    connect(this, &QLineEdit::textEdited, this, [this](const QString &raw) {
+        static const QRegularExpression commaRe(QStringLiteral("[,，]"));
+        if (!commaRe.match(raw).hasMatch()) return;
+        const QStringList parts = raw.split(commaRe);
+        const QString tail = parts.last();
+        bool added = false;
+        for (int i = 0; i + 1 < parts.size(); ++i) {
+            const QString tag = parts.at(i).trimmed();
+            if (!tag.isEmpty()) {
+                if (m_tags.isEmpty()) {
+                    m_savedPlaceholder = placeholderText();
+                    setPlaceholderText(QString());
+                }
+                if (!m_tags.contains(tag)) {
+                    m_tags.append(tag);
+                    added = true;
+                }
+            }
+        }
+        setText(tail.trimmed());
+        updateTagGeometry();
+        if (added && m_changed) m_changed();
+    });
 }
 
 const QStringList &BadgeTagLineEdit::tags() const
@@ -110,6 +134,11 @@ void BadgeTagLineEdit::mouseMoveEvent(QMouseEvent *event)
 
 void BadgeTagLineEdit::keyPressEvent(QKeyEvent *event)
 {
+    if (event->key() == Qt::Key_Comma && !text().trimmed().isEmpty()) {
+        addTag(text());
+        event->accept();
+        return;
+    }
     if (text().isEmpty() && !m_tags.isEmpty()
         && (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
         m_tags.removeLast();

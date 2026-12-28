@@ -1,6 +1,7 @@
 #include "printpreviewdialog.h"
 #include "badgeprintgeometry.h"
 #include "appsettingsfile.h"
+#include "uikit.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -13,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QEventLoop>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <iostream>
 
@@ -20,6 +22,7 @@ int main(int argc, char **argv)
 {
     QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
+    UiKit::installWheelFocusGuard(&app);
 
     QImage first(70, 105, QImage::Format_RGB32);
     QImage second(70, 105, QImage::Format_RGB32);
@@ -122,6 +125,37 @@ int main(int argc, char **argv)
 
     auto *copies = dialog.findChild<QSpinBox *>();
     if (!copies) return 1;
+    // Wheel focus guard: unfocused spinbox must ignore mouse wheel; focused spinbox responds.
+    dialog.show();
+    app.processEvents();
+    copies->setValue(5);
+    copies->clearFocus();
+    QWheelEvent wheelUp(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 120),
+                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(copies, &wheelUp);
+    if (copies->value() != 5) {
+        std::cerr << "FAILED: unfocused spinbox changed on wheel event\n";
+        return 1;
+    }
+    // Wheel focus guard: unfocused combo box ignores mouse wheel; focused combo responds.
+    QComboBox wheelCombo(&dialog);
+    wheelCombo.addItems({QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")});
+    wheelCombo.setCurrentIndex(1);
+    wheelCombo.show();
+    app.processEvents();
+    wheelCombo.clearFocus();
+    QApplication::sendEvent(&wheelCombo, &wheelUp);
+    if (wheelCombo.currentIndex() != 1) {
+        std::cerr << "FAILED: unfocused combo box changed on wheel event\n";
+        return 1;
+    }
+    wheelCombo.setFocus(Qt::MouseFocusReason);
+    app.processEvents();
+    QApplication::sendEvent(&wheelCombo, &wheelUp);
+    if (wheelCombo.currentIndex() == 1) {
+        std::cerr << "FAILED: focused combo box ignored wheel event\n";
+        return 1;
+    }
     spins[0]->setValue(12.25);
     spins[1]->setValue(16.5);
     copies->setValue(3);
