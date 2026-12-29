@@ -160,7 +160,9 @@ bool DbManager::initSchema()
         "slave_id TEXT NOT NULL DEFAULT '',"
         "submitted_at TEXT NOT NULL DEFAULT '',"
         "finished_at TEXT NOT NULL DEFAULT '',"
-        "student_id INTEGER NOT NULL DEFAULT 0"
+        "student_id INTEGER NOT NULL DEFAULT 0,"
+        "picked_up INTEGER NOT NULL DEFAULT 0,"
+        "picked_up_at TEXT NOT NULL DEFAULT ''"
         ");");
     if (!ok) { m_lastError = q.lastError().text(); return false; }
     q.exec("CREATE INDEX IF NOT EXISTS idx_print_tasks_status ON print_tasks(status);");
@@ -192,6 +194,8 @@ bool DbManager::initSchema()
         {QStringLiteral("submitted_at"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         {QStringLiteral("finished_at"),  QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         {QStringLiteral("student_id"),   QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
+        {QStringLiteral("picked_up"),    QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
+        {QStringLiteral("picked_up_at"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
     });
     // 旧任务没有保存人员 ID：仅对姓名、班级和专业部能够唯一定位的记录自动补链。
     q.exec(QStringLiteral(
@@ -458,6 +462,111 @@ int DbManager::batchInsert(const QVector<Student> &list)
         return 0;
     }
     return cnt;
+}
+
+bool DbManager::batchUpsert(const QVector<Student> &toInsert,
+                            const QVector<Student> &toUpdate,
+                            const QString &historyLabel)
+{
+    if (toInsert.isEmpty() && toUpdate.isEmpty()) return true;
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    QVector<RecordedStudentChange> historyChanges;
+    historyChanges.reserve(toInsert.size() + toUpdate.size());
+
+    if (!toInsert.isEmpty()) {
+        QSqlQuery q(m_db);
+        q.prepare("INSERT INTO students(cohort,department,class_name,name,gender,boarding,photo_path)"
+                  " VALUES(?,?,?,?,?,?,?)");
+        for (const auto &s : toInsert) {
+            q.addBindValue(nn(s.cohort));
+            q.addBindValue(nn(s.department));
+            q.addBindValue(nn(s.className));
+            q.addBindValue(nn(s.name));
+            q.addBindValue(nn(s.gender));
+            q.addBindValue(nn(s.boarding));
+            q.addBindValue(nn(s.photoPath));
+            if (!q.exec()) {
+                m_lastError = q.lastError().text();
+                m_db.rollback();
+                return false;
+            }
+            const int newId = q.lastInsertId().toInt();
+            QString extrasError;
+            if (!insertExtras(m_db, newId, s.extras, &extrasError)) {
+                m_lastError = extrasError;
+                m_db.rollback();
+                return false;
+            }
+            RecordedStudentChange change;
+            change.studentId = newId;
+            change.hasAfter = true;
+            change.after = s;
+            change.after.id = newId;
+            historyChanges.append(change);
+        }
+    }
+
+    if (!toUpdate.isEmpty()) {
+        QSqlQuery qu(m_db);
+        qu.prepare("UPDATE students SET cohort=?,department=?,class_name=?,name=?,"
+                   "gender=?,boarding=?,photo_path=? WHERE id=?");
+        QSqlQuery de(m_db);
+        de.prepare("DELETE FROM student_extra WHERE student_id=?");
+        for (const auto &s : toUpdate) {
+            if (s.id <= 0) continue;
+            const Student before = historyStudent(m_db, s.id);
+            qu.addBindValue(nn(s.cohort));
+            qu.addBindValue(nn(s.department));
+            qu.addBindValue(nn(s.className));
+            qu.addBindValue(nn(s.name));
+            qu.addBindValue(nn(s.gender));
+            qu.addBindValue(nn(s.boarding));
+            qu.addBindValue(nn(s.photoPath));
+            qu.addBindValue(s.id);
+            if (!qu.exec()) {
+                m_lastError = qu.lastError().text();
+                m_db.rollback();
+                return false;
+            }
+            de.addBindValue(s.id);
+            if (!de.exec()) {
+                m_lastError = de.lastError().text();
+                m_db.rollback();
+                return false;
+            }
+            QString extrasError;
+            if (!insertExtras(m_db, s.id, s.extras, &extrasError)) {
+                m_lastError = extrasError;
+                m_db.rollback();
+                return false;
+            }
+            RecordedStudentChange change;
+            change.studentId = s.id;
+            change.hasBefore = before.id > 0;
+            change.before = before;
+            change.hasAfter = true;
+            change.after = s;
+            change.after.id = s.id;
+            historyChanges.append(change);
+        }
+    }
+
+    const QString label = historyLabel.trimmed().isEmpty()
+        ? QStringLiteral("导入人员：新增 %1 · 更新 %2").arg(toInsert.size()).arg(toUpdate.size())
+        : historyLabel.trimmed();
+    if (!appendPersonHistory(m_db, QStringLiteral("import"), label, historyChanges, &m_lastError)) {
+        m_db.rollback();
+        return false;
+    }
+    if (!m_db.commit()) {
+        m_lastError = m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    return true;
 }
 
 bool DbManager::insertOne(const Student &s)
@@ -1116,7 +1225,8 @@ QVector<Student> DbManager::query(const QString &keyword, const QString &cohort,
     }
     if (!cohort.isEmpty()) { sql += " AND cohort=?"; binds << cohort; }
     if (!department.isEmpty()) { sql += " AND department=?"; binds << department; }
-    if (!gender.isEmpty()) { sql += " AND gender=?"; binds << gender; }
+    if (gender == QStringLiteral("__EMPTY__")) { sql += " AND trim(gender)=''"; }
+    else if (!gender.isEmpty()) { sql += " AND gender=?"; binds << gender; }
     if (!boarding.isEmpty()) { sql += " AND boarding=?"; binds << boarding; }
     sql += " ORDER BY department,class_name,name";
     if (maxResults > 0) sql += QStringLiteral(" LIMIT %1").arg(maxResults);
@@ -1444,7 +1554,8 @@ QVector<Student> DbManager::queryBackgroundFiltered(const QString &dbPath,
         }
         if (!cohort.isEmpty()) { sql += " AND cohort=?"; binds << cohort; }
         if (!department.isEmpty()) { sql += " AND department=?"; binds << department; }
-        if (!gender.isEmpty()) { sql += " AND gender=?"; binds << gender; }
+        if (gender == QStringLiteral("__EMPTY__")) { sql += " AND trim(gender)=''"; }
+    else if (!gender.isEmpty()) { sql += " AND gender=?"; binds << gender; }
         if (!boarding.isEmpty()) { sql += " AND boarding=?"; binds << boarding; }
         sql += " ORDER BY department,class_name,name LIMIT 3000";
 
@@ -1496,21 +1607,24 @@ TaskProto::PrintTask DbManager::printTaskFromQuery(QSqlQuery &q)
     t.proofPath = q.value(15).toString();
     t.amountCents = q.value(16).toInt();
     t.studentId = q.value(17).toInt();
+    t.pickedUp = q.value(18).toInt() != 0;
+    t.pickedUpAt = q.value(19).toString();
     return t;
 }
 
 static const char *kTaskColumns =
     "task_key,name,class_name,department,gender,boarding,accessories,"
-    "status,source,slave_id,submitted_at,finished_at,paid,remark,reason,proof_path,amount_cents,student_id";
+    "status,source,slave_id,submitted_at,finished_at,paid,remark,reason,proof_path,amount_cents,student_id,"
+    "picked_up,picked_up_at";
 
 bool DbManager::upsertPrintTask(const TaskProto::PrintTask &t)
 {
     if (t.taskKey.isEmpty()) { m_lastError = QStringLiteral("task_key 为空"); return false; }
     QString acc = t.accessories.join(QStringLiteral(","));
-    // 同一记录确认付款时推进状态，其余重发保留已有状态和完成时间。
+    // 同一记录确认付款时推进状态，其余重发保留已有状态、完成时间和取走状态。
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO print_tasks(%1) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        "INSERT INTO print_tasks(%1) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(task_key) DO UPDATE SET"
         " status=CASE WHEN print_tasks.paid=0 AND print_tasks.status='待付款' AND excluded.paid=1"
         " THEN excluded.status ELSE print_tasks.status END,"
@@ -1540,6 +1654,8 @@ bool DbManager::upsertPrintTask(const TaskProto::PrintTask &t)
     q.addBindValue(nn(t.proofPath));
     q.addBindValue(qMax(0, t.amountCents));
     q.addBindValue(qMax(0, t.studentId));
+    q.addBindValue(t.pickedUp ? 1 : 0);
+    q.addBindValue(nn(t.pickedUpAt));
     if (!q.exec()) { m_lastError = q.lastError().text(); return false; }
     return true;
 }
@@ -1551,6 +1667,18 @@ bool DbManager::updatePrintTaskStatus(const QString &taskKey, const QString &sta
     q.prepare("UPDATE print_tasks SET status=?, finished_at=? WHERE task_key=?");
     q.addBindValue(status);
     q.addBindValue(nn(finishedAt));
+    q.addBindValue(taskKey);
+    if (!q.exec()) { m_lastError = q.lastError().text(); return false; }
+    return q.numRowsAffected() > 0;
+}
+
+bool DbManager::updatePrintTaskPickup(const QString &taskKey, bool pickedUp,
+                                      const QString &pickedUpAt)
+{
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE print_tasks SET picked_up=?, picked_up_at=? WHERE task_key=?");
+    q.addBindValue(pickedUp ? 1 : 0);
+    q.addBindValue(pickedUp ? nn(pickedUpAt) : QStringLiteral(""));
     q.addBindValue(taskKey);
     if (!q.exec()) { m_lastError = q.lastError().text(); return false; }
     return q.numRowsAffected() > 0;

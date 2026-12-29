@@ -1,276 +1,568 @@
 #include "mainwindow.h"
-#include "studentimport.h"
-#include "xlsxreader.h"
-#include "accesscontrolimport.h"
 #include "rosterstaging.h"
+#include "tableimport.h"
+#include "uikit.h"
 
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QStandardPaths>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QDir>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QStandardPaths>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QVBoxLayout>
 
-enum class RosterMatchMode { MatchOnly, ImportDirectly, MatchAndKeep, Cancelled };
+namespace {
 
-static RosterMatchMode chooseRosterMatchMode(QWidget *parent, int pendingCount)
+bool pickSheetsForWorkbooks(QWidget *parent,
+                            const QVector<TableImport::LoadedWorkbook> &workbooks,
+                            QVector<QSet<int>> *selection)
 {
-    QMessageBox box(QMessageBox::Question, QStringLiteral("选择花名册匹配方式"),
-                    QStringLiteral("花名册暂存区现有 %1 人，请选择本次导入数据的处理方式。")
-                        .arg(pendingCount), QMessageBox::NoButton, parent);
-    auto *matchOnly = box.addButton(QStringLiteral("仅匹配花名册"), QMessageBox::AcceptRole);
-    matchOnly->setToolTip(QStringLiteral("只补全匹配成功的暂存人员并放入待分发；导入文件中的多余人员直接舍弃"));
-    auto *direct = box.addButton(QStringLiteral("不匹配导入数据"), QMessageBox::ActionRole);
-    direct->setToolTip(QStringLiteral("不读取暂存区，直接导入本次文件中的人员"));
-    auto *matchKeep = box.addButton(QStringLiteral("匹配并保留未匹配项"), QMessageBox::YesRole);
-    matchKeep->setToolTip(QStringLiteral("匹配人员进入待分发，同时把导入文件中的其他人员加入正式库"));
-    box.addButton(QMessageBox::Cancel);
-    box.exec();
-    if (box.clickedButton() == matchOnly) return RosterMatchMode::MatchOnly;
-    if (box.clickedButton() == direct) return RosterMatchMode::ImportDirectly;
-    if (box.clickedButton() == matchKeep) return RosterMatchMode::MatchAndKeep;
-    return RosterMatchMode::Cancelled;
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QStringLiteral("选择工作表 / 班级"));
+    dlg.resize(520, 520);
+    auto *layout = new QVBoxLayout(&dlg);
+    auto *tree = new QTreeWidget(&dlg);
+    tree->setHeaderLabels({QStringLiteral("文件 / 工作表"), QStringLiteral("行数")});
+    tree->setRootIsDecorated(true);
+    tree->setAlternatingRowColors(true);
+    tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+
+    for (int wbIdx = 0; wbIdx < workbooks.size(); ++wbIdx) {
+        const auto &wb = workbooks.at(wbIdx);
+        auto *fileItem = new QTreeWidgetItem(tree);
+        fileItem->setText(0, wb.fileName);
+        fileItem->setFlags(fileItem->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
+        int totalRows = 0;
+        const QSet<int> &sel = selection->at(wbIdx);
+        for (int sIdx = 0; sIdx < wb.sheets.size(); ++sIdx) {
+            const auto &sheet = wb.sheets.at(sIdx);
+            auto *sheetItem = new QTreeWidgetItem(fileItem);
+            sheetItem->setText(0, sheet.name);
+            sheetItem->setText(1, QString::number(sheet.rows.size()));
+            sheetItem->setData(0, Qt::UserRole, wbIdx);
+            sheetItem->setData(0, Qt::UserRole + 1, sIdx);
+            sheetItem->setFlags(sheetItem->flags() | Qt::ItemIsUserCheckable);
+            sheetItem->setCheckState(0, (sel.isEmpty() || sel.contains(sIdx)) ? Qt::Checked : Qt::Unchecked);
+            totalRows += sheet.rows.size();
+        }
+        fileItem->setText(1, QString::number(totalRows));
+        fileItem->setExpanded(true);
+    }
+    layout->addWidget(tree, 1);
+
+    auto *btnRow = new QHBoxLayout;
+    auto *allBtn = new QPushButton(QStringLiteral("全选"), &dlg);
+    auto *noneBtn = new QPushButton(QStringLiteral("清空"), &dlg);
+    auto *cancelBtn = new QPushButton(QStringLiteral("取消"), &dlg);
+    auto *okBtn = new QPushButton(QStringLiteral("确定"), &dlg);
+    UiKit::setButtonVariant(okBtn, QStringLiteral("primary"));
+    btnRow->addWidget(allBtn);
+    btnRow->addWidget(noneBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(okBtn);
+    layout->addLayout(btnRow);
+    UiKit::polishDialog(&dlg);
+
+    auto setAll = [tree](Qt::CheckState state) {
+        QSignalBlocker blocker(tree);
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            auto *top = tree->topLevelItem(i);
+            top->setCheckState(0, state);
+            for (int j = 0; j < top->childCount(); ++j)
+                top->child(j)->setCheckState(0, state);
+        }
+    };
+    QObject::connect(allBtn, &QPushButton::clicked, &dlg, [setAll] { setAll(Qt::Checked); });
+    QObject::connect(noneBtn, &QPushButton::clicked, &dlg, [setAll] { setAll(Qt::Unchecked); });
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    QObject::connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    if (dlg.exec() != QDialog::Accepted) return false;
+    QVector<QSet<int>> next(workbooks.size());
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        const auto *top = tree->topLevelItem(i);
+        for (int j = 0; j < top->childCount(); ++j) {
+            const auto *child = top->child(j);
+            if (child->checkState(0) == Qt::Checked) {
+                const int wbIdx = child->data(0, Qt::UserRole).toInt();
+                const int sIdx = child->data(0, Qt::UserRole + 1).toInt();
+                next[wbIdx].insert(sIdx);
+            }
+        }
+    }
+    *selection = next;
+    return true;
 }
+
+} // namespace
 
 void MainWindow::onImport()
 {
-    QString filter = QStringLiteral("表格文件 (*.xlsx *.csv);;Excel 文件 (*.xlsx);;CSV 文本 (*.csv)");
-    QString f = QFileDialog::getOpenFileName(this, QStringLiteral("选择导入文件"),
+    const QString filter = QStringLiteral(
+        "所有人员表格 (*.xlsx *.xls *.csv);;Excel 文件 (*.xlsx *.xls);;CSV 文本 (*.csv)");
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this,
+        QStringLiteral("选择人员表格（可多选）"),
         QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
         filter);
-    if (f.isEmpty()) return;
-    QFileInfo fi(f);
-    QString ext = fi.suffix().toLower();
+    if (files.isEmpty()) return;
 
-    QString err;
-    const QVector<QStringList> rows = StudentImport::readRows(f, &err);
-    if (ext == QStringLiteral("csv") && rows.isEmpty())
-        err = QStringLiteral("CSV 文件为空, 或读取失败。\n\n提示: 请用 Excel/WPS 打开后\"另存为 CSV UTF-8(逗号分隔)\"。");
-    if (rows.isEmpty()) {
-        QString msg;
-        if (!err.isEmpty()) {
-            msg = QStringLiteral("文件解析结果为空:\n\n%1\n\n").arg(err);
-        } else {
-            msg = QStringLiteral("文件为空或无法解析。\n\n");
+    QVector<TableImport::LoadedWorkbook> workbooks;
+    QStringList readErrors;
+    for (const QString &file : files) {
+        TableImport::LoadedWorkbook wb = TableImport::loadWorkbook(file);
+        if (!wb.error.isEmpty()) {
+            readErrors.append(QStringLiteral("%1：%2").arg(QFileInfo(file).fileName(), wb.error));
+            continue;
         }
-        msg += QStringLiteral("=== 最快解决方法（推荐 CSV 路线, 1 分钟搞定） ===\n\n");
-        msg += QStringLiteral(" 1. 用 Excel 或 WPS 打开你的表格 (走读住宿.xlsx);\n");
-        msg += QStringLiteral(" 2. 菜单: 文件 → 另存为 → 选择格式 \"CSV UTF-8(逗号分隔)(*.csv)\";\n");
-        msg += QStringLiteral("    (如果没有这个选项就选 \"CSV(逗号分隔)\", 编码无所谓, 程序自动识别)\n");
-        msg += QStringLiteral(" 3. 回到本程序, 点\"导入Excel\", 文件类型下拉选 \"CSV 文本(*.csv)\";\n");
-        msg += QStringLiteral(" 4. 选择你刚另存的 .csv 文件 → 打开 → 导入成功。\n\n");
-        msg += QStringLiteral("CSV 是纯文本格式, 没有任何 xlsx 兼容问题, 100% 能识别。\n");
-        msg += QStringLiteral("之后你也可以用\"生成模板\"→选\"CSV 模板 (推荐)\"→直接填完就导入。");
-        QMessageBox::warning(this, QStringLiteral("导入失败"), msg);
+        workbooks.append(wb);
+    }
+    if (workbooks.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("无法读取文件"), readErrors.join(QLatin1Char('\n')));
         return;
     }
 
-    // ========== 解析层异常检测: 列数严重不足时, 不阻断, 把诊断信息附加到后续失败提示 ==========
-    int maxCols = 0;
-    for (const auto &r : rows) maxCols = qMax(maxCols, r.size());
-    QString parsingDiagnosis;
-    if (ext != QStringLiteral("csv") && (rows.size() >= 20 || maxCols <= 2 || !err.isEmpty())) {
-        QStringList lines;
-        if (maxCols <= 2 && rows.size() >= 10)
-            lines << QStringLiteral("【注意】检测到 xlsx 解析异常: 共 %1 行, 但最大列数仅 %2 列 (正常应≥6列)。这是解析器未正确读取 xlsx 单元格结构的典型特征。")
-                       .arg(rows.size()).arg(maxCols);
-        if (!err.isEmpty())
-            lines << err;
-        parsingDiagnosis = lines.join(QStringLiteral("\n"));
+    int totalSheets = 0;
+    QVector<QSet<int>> selectedSheets(workbooks.size());
+    for (int i = 0; i < workbooks.size(); ++i) {
+        totalSheets += workbooks.at(i).sheets.size();
+        for (int s = 0; s < workbooks.at(i).sheets.size(); ++s)
+            selectedSheets[i].insert(s);
     }
 
-    const StudentImport::ParsedRows parsed = StudentImport::parseRows(rows);
-    const StudentImport::HeaderMap &hm = parsed.header;
-    const int startRow = parsed.startRow;
-    const QVector<Student> &list = parsed.students;
-    if (list.isEmpty()) {
-        QString diag = QStringLiteral("未识别到任何学生数据。\n\n诊断信息:\n文件共 %1 行, 列数最多 %2 列, 表头模式=%3\n")
-                           .arg(rows.size()).arg(maxCols).arg(hm.valid ? QStringLiteral("表头映射") : QStringLiteral("模糊识别"));
-        diag += QStringLiteral("\n--- 前 5 行原始内容 ---\n");
-        for (int i = 0; i < qMin(5, rows.size()); ++i) {
-            diag += QStringLiteral("行%1: ").arg(i + 1);
-            const QStringList &r = rows[i];
-            if (r.isEmpty()) { diag += QStringLiteral("[空行]\n"); continue; }
-            QStringList parts;
-            for (int j = 0; j < r.size(); ++j) {
-                QString v = r[j];
-                if (v.isEmpty()) v = QStringLiteral("(空)");
-                else if (v.length() > 16) v = v.left(16) + QStringLiteral("…");
-                parts.append(QStringLiteral("[%1]%2").arg(j).arg(v));
+    // Load current formal DB + extras once for live dedupe/diff preview.
+    const QVector<Student> existingFormal = m_db.getAll();
+    QMap<int, QMap<QString, QString>> existingExtras;
+    for (const Student &s : existingFormal) {
+        const QMap<QString, QString> ex = m_db.extrasOf(s.id);
+        if (!ex.isEmpty()) existingExtras.insert(s.id, ex);
+    }
+
+    RosterStaging staging;
+    const bool stagingReady = staging.open(
+        QDir(m_databaseDir).filePath(QStringLiteral("roster_staging.db")));
+    int pendingRosterCount = 0;
+    if (stagingReady) {
+        for (const StagedRosterStudent &item : staging.all()) {
+            if (!item.isReady()) ++pendingRosterCount;
+        }
+    }
+
+    const TableImport::TableFormat detectedFormat = workbooks.first().detectedFormat;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("导入人员表格"));
+    dlg.resize(1060, 650);
+    auto *root = new QVBoxLayout(&dlg);
+    root->setContentsMargins(12, 12, 12, 12);
+    root->setSpacing(8);
+
+    // Row 1: file info + format + sheet picker + target + duplicate strategy
+    auto *ctrlRow = new QHBoxLayout;
+    ctrlRow->setSpacing(8);
+
+    auto *formatLabel = new QLabel(QStringLiteral("解析格式："), &dlg);
+    auto *formatCombo = new QComboBox(&dlg);
+    formatCombo->addItem(QStringLiteral("门禁人员数据"), static_cast<int>(TableImport::TableFormat::AccessControl));
+    formatCombo->addItem(QStringLiteral("通用人员表格"), static_cast<int>(TableImport::TableFormat::StandardTable));
+    formatCombo->addItem(QStringLiteral("多表花名册"), static_cast<int>(TableImport::TableFormat::Roster));
+    const int initFmtIdx = formatCombo->findData(static_cast<int>(detectedFormat));
+    formatCombo->setCurrentIndex(initFmtIdx >= 0 ? initFmtIdx : 1);
+
+    auto *detectedHint = new QLabel(QStringLiteral("自动识别"), &dlg);
+    UiKit::setTone(detectedHint, QStringLiteral("muted"));
+
+    auto *sheetsBtn = new QPushButton(&dlg);
+    sheetsBtn->setVisible(totalSheets > 1);
+
+    auto *targetLabel = new QLabel(QStringLiteral("导入目标："), &dlg);
+    auto *targetCombo = new QComboBox(&dlg);
+    targetCombo->addItem(QStringLiteral("花名册暂存区（推荐）"), 0);
+    targetCombo->addItem(QStringLiteral("直接写入正式库"), 1);
+
+    auto *strategyLabel = new QLabel(QStringLiteral("重复处理："), &dlg);
+    auto *strategyCombo = new QComboBox(&dlg);
+    strategyCombo->addItem(QStringLiteral("仅补全空字段（推荐）"), static_cast<int>(TableImport::DuplicateStrategy::FillEmpty));
+    strategyCombo->addItem(QStringLiteral("跳过已有人员"), static_cast<int>(TableImport::DuplicateStrategy::SkipExisting));
+    strategyCombo->addItem(QStringLiteral("覆盖更新已有人员"), static_cast<int>(TableImport::DuplicateStrategy::OverwriteExisting));
+
+    ctrlRow->addWidget(formatLabel);
+    ctrlRow->addWidget(formatCombo);
+    ctrlRow->addWidget(detectedHint);
+    ctrlRow->addWidget(sheetsBtn);
+    ctrlRow->addSpacing(8);
+    ctrlRow->addWidget(targetLabel);
+    ctrlRow->addWidget(targetCombo);
+    ctrlRow->addWidget(strategyLabel);
+    ctrlRow->addWidget(strategyCombo);
+    ctrlRow->addStretch();
+    root->addLayout(ctrlRow);
+
+    // Row 2: conditional staging reconciliation bar
+    auto *stagingRowWidget = new QWidget(&dlg);
+    auto *stagingRow = new QHBoxLayout(stagingRowWidget);
+    stagingRow->setContentsMargins(0, 0, 0, 0);
+    stagingRow->setSpacing(8);
+    auto *reconcileCheck = new QCheckBox(
+        QStringLiteral("匹配花名册暂存区（当前待补全 %1 人）").arg(pendingRosterCount), stagingRowWidget);
+    reconcileCheck->setChecked(pendingRosterCount > 0);
+    auto *reconcileModeCombo = new QComboBox(stagingRowWidget);
+    reconcileModeCombo->addItem(QStringLiteral("其余人员同步导入正式库"), 0);
+    reconcileModeCombo->addItem(QStringLiteral("仅匹配暂存区，不写入正式库"), 1);
+    stagingRow->addWidget(reconcileCheck);
+    stagingRow->addWidget(reconcileModeCombo);
+    stagingRow->addStretch();
+    root->addWidget(stagingRowWidget);
+
+    // Row 3: summary + filter pills
+    auto *summaryRow = new QHBoxLayout;
+    auto *summaryLabel = new QLabel(&dlg);
+    summaryLabel->setWordWrap(true);
+    summaryRow->addWidget(summaryLabel, 1);
+
+    auto *filterGroup = new QButtonGroup(&dlg);
+    auto makeFilterBtn = [&](const QString &text, int id) {
+        auto *btn = new QPushButton(text, &dlg);
+        btn->setCheckable(true);
+        filterGroup->addButton(btn, id);
+        summaryRow->addWidget(btn);
+        return btn;
+    };
+    auto *fAllBtn = makeFilterBtn(QStringLiteral("全部"), -1);
+    auto *fInsertBtn = makeFilterBtn(QStringLiteral("新增"), static_cast<int>(TableImport::RowAction::Insert));
+    auto *fUpdateBtn = makeFilterBtn(QStringLiteral("更新"), static_cast<int>(TableImport::RowAction::Update));
+    auto *fStageBtn = makeFilterBtn(QStringLiteral("暂存补全"), static_cast<int>(TableImport::RowAction::StageResolve));
+    auto *fSkipBtn = makeFilterBtn(QStringLiteral("跳过"), static_cast<int>(TableImport::RowAction::SkipDuplicate));
+    fAllBtn->setChecked(true);
+    root->addLayout(summaryRow);
+
+    // Preview table
+    auto *table = new QTableWidget(0, 8, &dlg);
+    table->setHorizontalHeaderLabels({
+        QStringLiteral("状态"), QStringLiteral("届数"), QStringLiteral("专业部"),
+        QStringLiteral("班级"), QStringLiteral("姓名"), QStringLiteral("性别"),
+        QStringLiteral("走读/住宿"), QStringLiteral("说明")
+    });
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    UiKit::configureTable(table, {
+        {0, 74, 8}, {1, 48, 5}, {2, 102, 12}, {3, 108, 13},
+        {4, 72, 8}, {5, 48, 5}, {6, 72, 8}, {7, 220, 26}
+    });
+    root->addWidget(table, 1);
+
+    auto *footerRow = new QHBoxLayout;
+    auto *capHint = new QLabel(&dlg);
+    UiKit::setTone(capHint, QStringLiteral("muted"));
+    auto *cancelBtn = new QPushButton(QStringLiteral("取消"), &dlg);
+    auto *applyBtn = new QPushButton(&dlg);
+    UiKit::setButtonVariant(applyBtn, QStringLiteral("primary"));
+    footerRow->addWidget(capHint, 1);
+    footerRow->addWidget(cancelBtn);
+    footerRow->addWidget(applyBtn);
+    root->addLayout(footerRow);
+
+    if (!readErrors.isEmpty()) {
+        capHint->setText(QStringLiteral("部分文件读取失败：%1").arg(readErrors.join(QStringLiteral("；"))));
+    }
+
+    TableImport::ImportPlan currentPlan;
+    QVector<Student> currentParsedStudents;
+    QVector<QPair<QString, QVector<Student>>> currentRosterByFile;
+    QStringList currentExtraFields;
+    int skippedNonStudents = 0;
+    int skippedInvalid = 0;
+    QString parseError;
+
+    const bool dark = UiKit::isDarkPalette(this);
+    const QColor okColor = dark ? QColor(QStringLiteral("#73c991")) : QColor(QStringLiteral("#15803d"));
+    const QColor accentColor = dark ? QColor(QStringLiteral("#62bfff")) : QColor(QStringLiteral("#0369a1"));
+    const QColor mutedColor = dark ? QColor(QStringLiteral("#9ca3af")) : QColor(QStringLiteral("#6b7280"));
+
+    auto renderTable = [&]() {
+        const int filterId = filterGroup->checkedId();
+        const int MAX_PREVIEW = 500;
+        QVector<const TableImport::PlannedRow *> shown;
+        shown.reserve(qMin(currentPlan.rows.size(), MAX_PREVIEW));
+        int totalMatching = 0;
+        for (const auto &pr : std::as_const(currentPlan.rows)) {
+            if (filterId >= 0 && static_cast<int>(pr.action) != filterId) continue;
+            ++totalMatching;
+            if (shown.size() < MAX_PREVIEW) shown.append(&pr);
+        }
+
+        table->setRowCount(shown.size());
+        for (int r = 0; r < shown.size(); ++r) {
+            const auto *pr = shown.at(r);
+            QString statusText;
+            QColor color;
+            switch (pr->action) {
+            case TableImport::RowAction::Insert:
+                statusText = QStringLiteral("新增");
+                color = okColor;
+                break;
+            case TableImport::RowAction::Update:
+                statusText = QStringLiteral("更新");
+                color = accentColor;
+                break;
+            case TableImport::RowAction::StageResolve:
+                statusText = QStringLiteral("暂存补全");
+                color = accentColor;
+                break;
+            case TableImport::RowAction::SkipDuplicate:
+                statusText = QStringLiteral("跳过");
+                color = mutedColor;
+                break;
             }
-            diag += parts.join(" ");
-            diag += QStringLiteral("\n");
+            auto *stItem = new QTableWidgetItem(statusText);
+            stItem->setForeground(color);
+            table->setItem(r, 0, stItem);
+            table->setItem(r, 1, new QTableWidgetItem(pr->student.cohort));
+            table->setItem(r, 2, new QTableWidgetItem(pr->student.department));
+            table->setItem(r, 3, new QTableWidgetItem(pr->student.className));
+            table->setItem(r, 4, new QTableWidgetItem(pr->student.name));
+            table->setItem(r, 5, new QTableWidgetItem(pr->student.gender));
+            table->setItem(r, 6, new QTableWidgetItem(pr->student.boarding));
+            auto *detailItem = new QTableWidgetItem(pr->detail);
+            detailItem->setToolTip(pr->detail);
+            table->setItem(r, 7, detailItem);
         }
-        if (hm.valid) {
-            diag += QStringLiteral("\n表头映射结果:\n");
-            auto showCol = [](int c){ return c < 0 ? QStringLiteral("未匹配") : QString::number(c); };
-            diag += QStringLiteral(" 届数@列%1  专业部@列%2  班级@列%3  姓名@列%4  性别@列%5  走读住宿@列%6\n")
-                       .arg(showCol(hm.colCohort)).arg(showCol(hm.colDept)).arg(showCol(hm.colClass))
-                       .arg(showCol(hm.colName)).arg(showCol(hm.colGender)).arg(showCol(hm.colBoarding));
+        if (totalMatching > MAX_PREVIEW) {
+            capHint->setText(QStringLiteral("预览前 %1 条（共 %2 条，执行时将处理全部记录）")
+                                 .arg(MAX_PREVIEW).arg(totalMatching));
+        } else if (readErrors.isEmpty()) {
+            capHint->clear();
         }
-        diag += QStringLiteral("\n操作建议:\n");
-        diag += QStringLiteral(" 最稳妥: 点\"生成模板\"→按列复制粘贴到模板→再导入(只需2分钟)。");
-        if (!parsingDiagnosis.isEmpty()) {
-            diag.prepend(QStringLiteral("========= XLSX 解析诊断 (开发者定位用) =========\n%1\n=============================================\n\n")
-                              .arg(parsingDiagnosis));
+    };
+
+    auto recompute = [&]() {
+        const auto fmt = static_cast<TableImport::TableFormat>(formatCombo->currentData().toInt());
+        detectedHint->setVisible(fmt == detectedFormat);
+
+        const bool isRoster = (fmt == TableImport::TableFormat::Roster);
+        targetLabel->setVisible(isRoster);
+        targetCombo->setVisible(isRoster);
+        const bool toStaging = isRoster && targetCombo->currentData().toInt() == 0;
+        strategyLabel->setVisible(!toStaging);
+        strategyCombo->setVisible(!toStaging);
+        stagingRowWidget->setVisible(!toStaging && pendingRosterCount > 0);
+        reconcileModeCombo->setEnabled(reconcileCheck->isChecked());
+
+        int selectedCount = 0;
+        for (const auto &s : std::as_const(selectedSheets)) selectedCount += s.size();
+        sheetsBtn->setText(QStringLiteral("工作表 %1/%2…").arg(selectedCount).arg(totalSheets));
+
+        currentParsedStudents.clear();
+        currentRosterByFile.clear();
+        currentExtraFields.clear();
+        skippedNonStudents = 0;
+        skippedInvalid = 0;
+        parseError.clear();
+
+        QStringList errs;
+        for (int i = 0; i < workbooks.size(); ++i) {
+            if (selectedSheets.at(i).isEmpty()) continue;
+            const auto parsed = TableImport::parseWorkbook(workbooks.at(i), fmt, selectedSheets.at(i));
+            if (!parsed.error.isEmpty()) {
+                errs.append(QStringLiteral("%1：%2").arg(workbooks.at(i).fileName, parsed.error));
+                continue;
+            }
+            skippedNonStudents += parsed.skippedNonStudents;
+            skippedInvalid += parsed.skippedInvalid;
+            currentParsedStudents.append(parsed.students);
+            currentRosterByFile.append({workbooks.at(i).filePath, parsed.students});
+            for (const QString &ef : parsed.extraFields) {
+                if (!currentExtraFields.contains(ef)) currentExtraFields.append(ef);
+            }
         }
-        QMessageBox::warning(this, QStringLiteral("导入失败"), diag);
-        logOperation(QStringLiteral("导入Excel失败"),
-                     QStringLiteral("文件=%1 行数=%2 未识别").arg(QFileInfo(f).fileName()).arg(rows.size()));
+        if (currentParsedStudents.isEmpty()) {
+            parseError = errs.isEmpty() ? QStringLiteral("未识别到可导入的人员。") : errs.join(QStringLiteral("；"));
+            currentPlan = {};
+            summaryLabel->setText(parseError);
+            UiKit::setTone(summaryLabel, QStringLiteral("warn"));
+            fStageBtn->setVisible(false);
+            applyBtn->setText(QStringLiteral("无可导入数据"));
+            applyBtn->setEnabled(false);
+            renderTable();
+            return;
+        }
+        UiKit::setTone(summaryLabel, QString());
+
+        if (toStaging) {
+            currentPlan = {};
+            for (const Student &s : std::as_const(currentParsedStudents)) {
+                TableImport::PlannedRow pr;
+                pr.action = TableImport::RowAction::StageResolve;
+                pr.student = s;
+                pr.detail = QStringLiteral("写入花名册暂存区（待补全）");
+                currentPlan.rows.append(pr);
+            }
+            summaryLabel->setText(
+                QStringLiteral("共识别 %1 人（将写入花名册暂存区，重复人员自动更新）")
+                    .arg(currentParsedStudents.size()));
+            fInsertBtn->setVisible(false);
+            fUpdateBtn->setVisible(false);
+            fSkipBtn->setVisible(false);
+            fStageBtn->setVisible(false);
+            fAllBtn->setChecked(true);
+            applyBtn->setText(QStringLiteral("暂存 %1 人").arg(currentParsedStudents.size()));
+            applyBtn->setEnabled(true);
+            renderTable();
+            return;
+        }
+
+        const auto strategy = static_cast<TableImport::DuplicateStrategy>(
+            strategyCombo->currentData().toInt());
+        const bool doReconcile = stagingReady && pendingRosterCount > 0 && reconcileCheck->isChecked();
+        const bool stagingOnly = doReconcile && reconcileModeCombo->currentData().toInt() == 1;
+        currentPlan = TableImport::planImport(
+            currentParsedStudents, existingFormal, existingExtras,
+            strategy, doReconcile ? &staging : nullptr, doReconcile, stagingOnly);
+
+        const int stageCount = currentPlan.stagingReconciliation.resolvedStudents;
+        QStringList parts;
+        parts << QStringLiteral("共识别 %1 人").arg(currentParsedStudents.size());
+        if (stageCount > 0) parts << QStringLiteral("暂存补全 %1").arg(stageCount);
+        parts << QStringLiteral("新增 %1").arg(currentPlan.insertCount);
+        parts << QStringLiteral("更新 %1").arg(currentPlan.updateCount);
+        parts << QStringLiteral("跳过 %1").arg(currentPlan.skipCount);
+        if (skippedNonStudents > 0) parts << QStringLiteral("排除非学生 %1").arg(skippedNonStudents);
+        if (skippedInvalid > 0) parts << QStringLiteral("无效行 %1").arg(skippedInvalid);
+        summaryLabel->setText(parts.join(QStringLiteral(" · ")));
+
+        fInsertBtn->setVisible(true);
+        fUpdateBtn->setVisible(true);
+        fSkipBtn->setVisible(true);
+        fStageBtn->setVisible(stageCount > 0);
+        fInsertBtn->setText(QStringLiteral("新增 (%1)").arg(currentPlan.insertCount));
+        fUpdateBtn->setText(QStringLiteral("更新 (%1)").arg(currentPlan.updateCount));
+        fSkipBtn->setText(QStringLiteral("跳过 (%1)").arg(currentPlan.skipCount));
+        fStageBtn->setText(QStringLiteral("暂存补全 (%1)").arg(stageCount));
+
+        const int totalOps = currentPlan.insertCount + currentPlan.updateCount + stageCount;
+        if (stageCount > 0) {
+            applyBtn->setText(QStringLiteral("执行导入（暂存 %1 · 新增 %2 · 更新 %3）")
+                                  .arg(stageCount).arg(currentPlan.insertCount).arg(currentPlan.updateCount));
+        } else {
+            applyBtn->setText(QStringLiteral("执行导入（新增 %1 · 更新 %2）")
+                                  .arg(currentPlan.insertCount).arg(currentPlan.updateCount));
+        }
+        applyBtn->setEnabled(totalOps > 0);
+        renderTable();
+    };
+
+    QObject::connect(formatCombo, QOverload<int>::of(&QComboBox::activated), &dlg, recompute);
+    QObject::connect(targetCombo, QOverload<int>::of(&QComboBox::activated), &dlg, recompute);
+    QObject::connect(strategyCombo, QOverload<int>::of(&QComboBox::activated), &dlg, recompute);
+    QObject::connect(reconcileCheck, &QCheckBox::toggled, &dlg, recompute);
+    QObject::connect(reconcileModeCombo, QOverload<int>::of(&QComboBox::activated), &dlg, recompute);
+    QObject::connect(filterGroup, &QButtonGroup::idClicked, &dlg, renderTable);
+    QObject::connect(sheetsBtn, &QPushButton::clicked, &dlg, [&] {
+        if (pickSheetsForWorkbooks(&dlg, workbooks, &selectedSheets)) recompute();
+    });
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    QObject::connect(applyBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    UiKit::polishDialog(&dlg);
+    recompute();
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const auto fmt = static_cast<TableImport::TableFormat>(formatCombo->currentData().toInt());
+    const bool toStaging = (fmt == TableImport::TableFormat::Roster)
+                           && targetCombo->currentData().toInt() == 0;
+    const QString fileSummary = workbooks.size() == 1
+        ? workbooks.first().fileName
+        : QStringLiteral("%1 等 %2 个文件").arg(workbooks.first().fileName).arg(workbooks.size());
+
+    if (toStaging) {
+        if (!stagingReady) {
+            QMessageBox::critical(this, QStringLiteral("花名册暂存库"),
+                                  QStringLiteral("无法打开暂存数据库：%1").arg(staging.lastError()));
+            return;
+        }
+        int stagedCount = 0;
+        for (const auto &pair : std::as_const(currentRosterByFile)) {
+            if (pair.second.isEmpty()) continue;
+            const int cnt = staging.upsert(pair.second, pair.first);
+            if (cnt != pair.second.size()) {
+                QMessageBox::critical(this, QStringLiteral("花名册导入失败"), staging.lastError());
+                return;
+            }
+            stagedCount += cnt;
+        }
+        logOperation(QStringLiteral("导入花名册"),
+                     QStringLiteral("文件=%1 暂存=%2").arg(fileSummary).arg(stagedCount));
+        QMessageBox done(QMessageBox::Information, QStringLiteral("已写入暂存区"),
+                         QStringLiteral("已暂存 %1 名人员（重复人员已更新）。").arg(stagedCount),
+                         QMessageBox::NoButton, this);
+        auto *openBtn = done.addButton(QStringLiteral("打开暂存区"), QMessageBox::ActionRole);
+        done.addButton(QStringLiteral("关闭"), QMessageBox::AcceptRole);
+        done.exec();
+        if (done.clickedButton() == openBtn) onImportRoster();
         return;
     }
 
-    RosterStaging staging;
-    RosterReconciliation reconciliation;
-    const bool stagingReady = staging.open(
-        QDir(m_databaseDir).filePath(QStringLiteral("roster_staging.db")));
-    RosterMatchMode matchMode = RosterMatchMode::MatchAndKeep;
-    const int pendingRosterCount = stagingReady ? staging.all().size() : 0;
-    if (pendingRosterCount > 0) matchMode = chooseRosterMatchMode(this, pendingRosterCount);
-    if (matchMode == RosterMatchMode::Cancelled) return;
-    if (stagingReady && matchMode != RosterMatchMode::ImportDirectly)
-        reconciliation = staging.reconcile(list);
-    else
-        reconciliation.formalStudents = list;
-    if (stagingReady && matchMode != RosterMatchMode::ImportDirectly
-        && !staging.applyReconciliation(reconciliation, f)) {
-        QMessageBox::critical(this, QStringLiteral("导入失败"),
-                              QStringLiteral("更新花名册暂存人员失败：%1").arg(staging.lastError()));
-        return;
+    const bool doReconcile = stagingReady && pendingRosterCount > 0 && reconcileCheck->isChecked();
+    if (doReconcile && currentPlan.stagingReconciliation.resolvedStudents > 0) {
+        if (!staging.applyReconciliation(currentPlan.stagingReconciliation, fileSummary)) {
+            QMessageBox::critical(this, QStringLiteral("导入失败"),
+                                  QStringLiteral("更新暂存区失败：%1").arg(staging.lastError()));
+            return;
+        }
     }
-    // 匹配成功项只进入“待分发”；仅“匹配并保留未匹配项”会把多余数据直接写入正式库。
-    if (matchMode == RosterMatchMode::MatchOnly)
-        reconciliation.formalStudents.clear();
-    else if (matchMode == RosterMatchMode::MatchAndKeep)
-        reconciliation.formalStudents = reconciliation.unmatchedStudents;
-    const int n = m_db.batchInsert(reconciliation.formalStudents);
-    if (n != reconciliation.formalStudents.size()) {
-        QMessageBox::critical(this, QStringLiteral("导入失败"),
-                              QStringLiteral("写入正式数据库失败：%1").arg(m_db.lastError()));
-        return;
+
+    if (!currentPlan.toInsert.isEmpty() || !currentPlan.toUpdate.isEmpty()) {
+        const QString historyLabel = QStringLiteral("导入表格 %1：新增 %2 · 更新 %3")
+                                         .arg(fileSummary)
+                                         .arg(currentPlan.insertCount)
+                                         .arg(currentPlan.updateCount);
+        if (!m_db.batchUpsert(currentPlan.toInsert, currentPlan.toUpdate, historyLabel)) {
+            QMessageBox::critical(this, QStringLiteral("导入失败"),
+                                  QStringLiteral("写入数据库失败：%1").arg(m_db.lastError()));
+            return;
+        }
     }
+
     onRefresh();
     refreshFilters();
-    updateSearchHint(); // 动态刷新搜索提示(检测到新额外字段时)
-    logOperation(QStringLiteral("导入Excel"),
-                 QStringLiteral("文件=%1 导入=%2 总数=%3 模式=%4")
-                     .arg(QFileInfo(f).fileName()).arg(n).arg(m_db.count())
-                     .arg(hm.valid ? QStringLiteral("表头映射") : QStringLiteral("模糊识别")));
-    QString msg = QStringLiteral("共 %1 行, 成功导入 %2 名学生").arg(rows.size() - startRow).arg(n);
-    if (reconciliation.resolvedStudents > 0)
-        msg += QStringLiteral("\n其中 %1 名花名册人员已补全住宿信息并进入“待分发”，请在花名册人员暂存中确认加入正式库；性别采用花名册数据。")
-                   .arg(reconciliation.resolvedStudents);
-    if (reconciliation.incompleteMatches > 0)
-        msg += QStringLiteral("\n%1 名匹配人员缺少有效的住宿信息，仍保留在花名册暂存库中。")
-                   .arg(reconciliation.incompleteMatches);
-    if (reconciliation.ignoredReadyStudents > 0)
-        msg += QStringLiteral("\n已跳过 %1 名处于“待分发”的人员，未改动其现有信息。")
-                   .arg(reconciliation.ignoredReadyStudents);
-    const int malformedRows = qMax(0, rows.size() - startRow - list.size());
-    if (malformedRows > 0)
-        msg += QStringLiteral("\n(%1 行被跳过: 姓名为空或整行数据异常)").arg(malformedRows);
-    if (hm.valid && !hm.extraNames.isEmpty()) {
-        msg += QStringLiteral("\n\n检测到额外字段: %1\n已自动纳入关键字搜索(输入该字段内容即可定位学生)。")
-                   .arg(hm.extraNames.join(QStringLiteral("、")));
-    }
-    QMessageBox::information(this, QStringLiteral("导入成功"), msg);
-}
-
-void MainWindow::onImportAccessControl()
-{
-    const QString filePath = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择门禁人员数据"),
-        QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
-        QStringLiteral("Excel 文件 (*.xlsx)"));
-    if (filePath.isEmpty()) return;
-
-    QString readError;
-    const QVector<QStringList> rows = XlsxReader::read(filePath, &readError);
-    if (rows.isEmpty()) {
-        const QString detail = readError.isEmpty() ? QStringLiteral("文件为空或无法解析。") : readError;
-        QMessageBox::warning(this, QStringLiteral("导入门禁数据失败"), detail);
-        logOperation(QStringLiteral("导入门禁数据失败"),
-                     QStringLiteral("文件=%1 读取失败=%2")
-                         .arg(QFileInfo(filePath).fileName(), detail));
-        return;
-    }
-
-    const AccessControlImportResult parsed = parseAccessControlRows(rows);
-    if (!parsed.error.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("导入门禁数据失败"), parsed.error);
-        logOperation(QStringLiteral("导入门禁数据失败"),
-                     QStringLiteral("文件=%1 原因=%2")
-                         .arg(QFileInfo(filePath).fileName(), parsed.error));
-        return;
-    }
-    if (parsed.students.isEmpty()) {
-        const QString message = QStringLiteral(
-            "没有识别到可导入的学生。\n\n已检查 %1 条记录，其中 %2 条为非学生，%3 条学生记录格式不完整。")
-                                    .arg(parsed.sourceRows)
-                                    .arg(parsed.skippedNonStudents)
-                                    .arg(parsed.skippedInvalidStudents);
-        QMessageBox::warning(this, QStringLiteral("导入门禁数据失败"), message);
-        logOperation(QStringLiteral("导入门禁数据失败"),
-                     QStringLiteral("文件=%1 学生=0 非学生=%2 无效学生=%3")
-                         .arg(QFileInfo(filePath).fileName())
-                         .arg(parsed.skippedNonStudents)
-                         .arg(parsed.skippedInvalidStudents));
-        return;
-    }
-
-    RosterStaging staging;
-    RosterReconciliation reconciliation;
-    const bool stagingReady = staging.open(
-        QDir(m_databaseDir).filePath(QStringLiteral("roster_staging.db")));
-    RosterMatchMode matchMode = RosterMatchMode::MatchAndKeep;
-    const int pendingRosterCount = stagingReady ? staging.all().size() : 0;
-    if (pendingRosterCount > 0) matchMode = chooseRosterMatchMode(this, pendingRosterCount);
-    if (matchMode == RosterMatchMode::Cancelled) return;
-    if (stagingReady && matchMode != RosterMatchMode::ImportDirectly)
-        reconciliation = staging.reconcile(parsed.students);
-    else
-        reconciliation.formalStudents = parsed.students;
-    if (stagingReady && matchMode != RosterMatchMode::ImportDirectly
-        && !staging.applyReconciliation(reconciliation, filePath)) {
-        QMessageBox::critical(this, QStringLiteral("导入门禁数据失败"),
-                              QStringLiteral("更新花名册暂存人员失败：%1").arg(staging.lastError()));
-        return;
-    }
-    if (matchMode == RosterMatchMode::MatchOnly)
-        reconciliation.formalStudents.clear();
-    else if (matchMode == RosterMatchMode::MatchAndKeep)
-        reconciliation.formalStudents = reconciliation.unmatchedStudents;
-    const int inserted = m_db.batchInsert(reconciliation.formalStudents);
-    if (inserted != reconciliation.formalStudents.size()) {
-        QMessageBox::critical(this, QStringLiteral("导入门禁数据失败"),
-                              QStringLiteral("写入数据库失败：%1").arg(m_db.lastError()));
-        logOperation(QStringLiteral("导入门禁数据失败"),
-                     QStringLiteral("文件=%1 数据库错误=%2")
-                         .arg(QFileInfo(filePath).fileName(), m_db.lastError()));
-        return;
-    }
-    onRefresh();
-    refreshFilters();
+    refreshBadgeList();
     updateSearchHint();
-    QString message = QStringLiteral(
-        "成功导入 %1 名学生。\n\n已自动排除 %2 条教师、后勤等非学生记录；另有 %3 条学生记录因组织路径或必填字段不完整而跳过。\n人员编号已保留，可用于搜索。")
-                                .arg(inserted)
-                                .arg(parsed.skippedNonStudents)
-                                .arg(parsed.skippedInvalidStudents);
-    if (reconciliation.resolvedStudents > 0)
-        message += QStringLiteral("\n\n其中 %1 名花名册人员已补全住宿信息并进入“待分发”；请在花名册人员暂存中人工确认后加入正式库。性别采用花名册数据，照片允许为空。")
-                       .arg(reconciliation.resolvedStudents);
-    if (reconciliation.incompleteMatches > 0)
-        message += QStringLiteral("\n%1 名匹配人员仍缺少有效住宿信息，继续保留在暂存库。")
-                       .arg(reconciliation.incompleteMatches);
-    if (reconciliation.ignoredReadyStudents > 0)
-        message += QStringLiteral("\n已跳过 %1 名处于“待分发”的人员，未改动其现有信息。")
-                       .arg(reconciliation.ignoredReadyStudents);
-    QMessageBox::information(this, QStringLiteral("导入门禁数据完成"), message);
-    logOperation(QStringLiteral("导入门禁数据"),
-                 QStringLiteral("文件=%1 导入学生=%2 排除非学生=%3 无效学生=%4")
-                     .arg(QFileInfo(filePath).fileName())
-                     .arg(inserted)
-                     .arg(parsed.skippedNonStudents)
-                     .arg(parsed.skippedInvalidStudents));
+
+    QString resultMsg = QStringLiteral("新增 %1 人 · 更新 %2 人 · 跳过 %3 条")
+                            .arg(currentPlan.insertCount)
+                            .arg(currentPlan.updateCount)
+                            .arg(currentPlan.skipCount);
+    if (currentPlan.stagingReconciliation.resolvedStudents > 0) {
+        resultMsg += QStringLiteral("\n已补全 %1 名花名册暂存人员并移入「待分发」。")
+                         .arg(currentPlan.stagingReconciliation.resolvedStudents);
+    }
+    if (!currentExtraFields.isEmpty()) {
+        resultMsg += QStringLiteral("\n额外字段已纳入搜索：%1")
+                         .arg(currentExtraFields.join(QStringLiteral("、")));
+    }
+    showTempStatus(resultMsg.section(QLatin1Char('\n'), 0, 0));
+    logOperation(QStringLiteral("导入人员表格"),
+                 QStringLiteral("文件=%1 格式=%2 新增=%3 更新=%4 跳过=%5 暂存补全=%6")
+                     .arg(fileSummary,
+                          TableImport::formatDisplayName(fmt))
+                     .arg(currentPlan.insertCount)
+                     .arg(currentPlan.updateCount)
+                     .arg(currentPlan.skipCount)
+                     .arg(currentPlan.stagingReconciliation.resolvedStudents));
+    QMessageBox::information(this, QStringLiteral("导入完成"), resultMsg);
 }

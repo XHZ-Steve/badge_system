@@ -478,8 +478,9 @@ void MainWindow::batchEditCells(QTableWidget *t, bool fromBadge)
         return;
     newVal = newVal.trimmed();
     // 枚举字段校验
-    if (colName == QStringLiteral("性别") && newVal != QStringLiteral("男") && newVal != QStringLiteral("女")) {
-        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("性别只能填: 男 或 女"));
+    if (colName == QStringLiteral("性别") && !newVal.isEmpty()
+        && newVal != QStringLiteral("男") && newVal != QStringLiteral("女")) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("性别只能填: 男、女，或留空"));
         return;
     }
     if (colName == QStringLiteral("走读/住宿")

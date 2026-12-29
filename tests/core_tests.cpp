@@ -1,10 +1,12 @@
 #include "dbmanager.h"
+#include "backupmanager.h"
 #include "taskproto.h"
 #include "accesscontrolimport.h"
 #include "xlsxreader.h"
 #include "photoimporter.h"
 #include "rosterimporter.h"
 #include "rosterstaging.h"
+#include "tableimport.h"
 #include "badgemaker.h"
 
 #include <QCoreApplication>
@@ -105,6 +107,28 @@ bool testDatabaseCrud()
                      && db.get(updated.id).photoPath == importedPhoto,
                  "photo paths must update in one database operation")) return false;
 
+    const QString dbFile = QDir(temp.path()).filePath(QStringLiteral("test.db"));
+    Student noGender;
+    noGender.name = QStringLiteral("无性别学生");
+    noGender.department = QStringLiteral("信息部");
+    noGender.className = QStringLiteral("计算机二班");
+    noGender.gender.clear();
+    if (!require(db.insertOne(noGender), "student with empty gender must insert")) return false;
+    updated.gender = QStringLiteral("男");
+    if (!require(db.updateOne(updated), "updating student gender must succeed")) return false;
+    const auto allGenderRows = db.query(QString(), QString(), QString(), QString());
+    const auto emptyGenderRows = db.query(QString(), QString(), QString(), QStringLiteral("__EMPTY__"));
+    const auto bgEmptyRows = DbManager::queryBackgroundFiltered(
+        dbFile, QString(), QString(), QString(), QStringLiteral("__EMPTY__"), QString());
+    if (!require(allGenderRows.size() == 2
+                     && emptyGenderRows.size() == 1
+                     && emptyGenderRows.first().name == noGender.name
+                     && bgEmptyRows.size() == 1
+                     && bgEmptyRows.first().name == noGender.name,
+                 "query and background query must filter empty gender with __EMPTY__")) return false;
+    if (!require(db.removeOne(emptyGenderRows.first().id), "empty-gender student delete must commit"))
+        return false;
+
     TaskProto::PrintTask payment;
     payment.taskKey = QStringLiteral("payment-task");
     payment.studentId = updated.id;
@@ -133,8 +157,39 @@ bool testDatabaseCrud()
                  "unpaid task must be upgradable after payment")) return false;
     storedPayment = db.printTask(payment.taskKey);
     if (!require(storedPayment.paid && storedPayment.remark == payment.remark
-                     && storedPayment.status == payment.status,
+                     && storedPayment.status == payment.status
+                     && !storedPayment.pickedUp && storedPayment.pickedUpAt.isEmpty(),
                  "paid task state must be persisted")) return false;
+
+    const QString pickedAt = QStringLiteral("2026-12-28 18:30:00");
+    if (!require(db.updatePrintTaskPickup(payment.taskKey, true, pickedAt),
+                 "pickup state must update cleanly")) return false;
+    storedPayment = db.printTask(payment.taskKey);
+    if (!require(storedPayment.pickedUp && storedPayment.pickedUpAt == pickedAt,
+                 "pickup state and timestamp must survive round trip")) return false;
+    payment.remark = QStringLiteral("重发更新备注");
+    payment.pickedUp = false;
+    payment.pickedUpAt.clear();
+    if (!require(db.upsertPrintTask(payment),
+                 "resubmitted task upsert must succeed")) return false;
+    storedPayment = db.printTask(payment.taskKey);
+    if (!require(storedPayment.pickedUp && storedPayment.pickedUpAt == pickedAt
+                     && storedPayment.remark == payment.remark,
+                 "upsert conflict must preserve existing pickup state")) return false;
+    const auto protoRoundTrip = TaskProto::taskFromJson(TaskProto::taskToJson(storedPayment));
+    if (!require(protoRoundTrip.pickedUp && protoRoundTrip.pickedUpAt == pickedAt,
+                 "TaskProto JSON must round trip pickup state")) return false;
+    const auto statusMsg = TaskProto::makeTaskStatus(payment.taskKey, QStringLiteral("已完成"),
+                                                     QStringLiteral("2026-12-28 18:00:00"),
+                                                     true, pickedAt);
+    if (!require(statusMsg.value(QStringLiteral("picked_up")).toBool()
+                     && statusMsg.value(QStringLiteral("picked_up_at")).toString() == pickedAt,
+                 "TaskStatus message must carry pickup state")) return false;
+    if (!require(db.updatePrintTaskPickup(payment.taskKey, false, pickedAt),
+                 "unmarking pickup must succeed")) return false;
+    storedPayment = db.printTask(payment.taskKey);
+    if (!require(!storedPayment.pickedUp && storedPayment.pickedUpAt.isEmpty(),
+                 "unmarking pickup must clear pickup timestamp")) return false;
 
     if (!require(db.removeOne(updated.id), "student delete must commit")) return false;
     return require(db.count() == 0, "deleted student must no longer exist");
@@ -651,6 +706,531 @@ bool testRosterImportAndStaging(bool includeLegacyXls = true)
                    "manual distribution must remove only its matching staging record");
 }
 
+bool testUnmatchedPhotoImportCandidates()
+{
+    QTemporaryDir temp;
+    if (!require(temp.isValid(), "unmatched photo temp dir must be created")) return false;
+    const QDir root(temp.path());
+    auto touch = [&root](const QString &relPath) {
+        const QString full = root.filePath(relPath);
+        if (!QDir().mkpath(QFileInfo(full).absolutePath())) return false;
+        QFile f(full);
+        if (!f.open(QIODevice::WriteOnly)) return false;
+        f.write("fixture");
+        return true;
+    };
+
+    Student existing;
+    existing.id = 1;
+    existing.cohort = QStringLiteral("26");
+    existing.department = QStringLiteral("信息技术部");
+    existing.className = QStringLiteral("26计算机");
+    existing.name = QStringLiteral("张三");
+    existing.gender = QStringLiteral("男");
+    existing.boarding = QStringLiteral("住宿");
+
+    if (!require(touch(QStringLiteral("26计算机/李四-走读.jpg"))
+                     && touch(QStringLiteral("26计算机/走读/王五.jpg"))
+                     && touch(QStringLiteral("26计算机/无住宿.jpg"))
+                     && touch(QStringLiteral("信息技术部/26新班/李明-住宿.jpg"))
+                     && touch(QStringLiteral("26计算机/冲突学生-住宿.jpg"))
+                     && touch(QStringLiteral("26计算机/冲突学生-走读.jpg")),
+                 "unmatched photo fixtures must be written")) return false;
+
+    const PhotoImportPlan plan = buildPhotoImportPlan({existing}, temp.path());
+    if (!require(plan.error.isEmpty() && plan.photoPaths.isEmpty(),
+                 "unmatched-only folder must succeed without error")) return false;
+
+    QMap<QString, Student> byName;
+    for (const auto &c : plan.importableUnmatched)
+        byName.insert(c.student.name, c.student);
+
+    if (!require(byName.size() == 3
+                     && byName.contains(QStringLiteral("李四"))
+                     && byName.contains(QStringLiteral("王五"))
+                     && byName.contains(QStringLiteral("李明")),
+                 "only complete unmatched photos must become importable candidates")) return false;
+
+    const Student lisi = byName.value(QStringLiteral("李四"));
+    if (!require(lisi.cohort == QStringLiteral("26")
+                     && lisi.department == QStringLiteral("信息技术部")
+                     && lisi.className == QStringLiteral("26计算机")
+                     && lisi.boarding == QStringLiteral("走读")
+                     && lisi.gender.isEmpty(),
+                 "known-class unmatched photo must infer department and leave gender empty")) return false;
+
+    const Student liming = byName.value(QStringLiteral("李明"));
+    if (!require(liming.cohort == QStringLiteral("26")
+                     && liming.department == QStringLiteral("信息技术部")
+                     && liming.className == QStringLiteral("26新班")
+                     && liming.boarding == QStringLiteral("住宿")
+                     && liming.gender.isEmpty(),
+                 "new-class unmatched photo under department folder must be importable")) return false;
+
+    if (!require(!byName.contains(QStringLiteral("无住宿"))
+                     && !byName.contains(QStringLiteral("冲突学生"))
+                     && plan.conflictingFiles >= 2,
+                 "missing boarding and conflicting unmatched photos must be excluded")) return false;
+
+    // Ambiguous department must not guess department
+    QTemporaryDir ambigTemp;
+    const QDir ambigRoot(ambigTemp.path());
+    const QString ambigFile = ambigRoot.filePath(QStringLiteral("26计算机/赵六-住宿.jpg"));
+    if (!require(QDir().mkpath(QFileInfo(ambigFile).absolutePath()), "ambig dir")) return false;
+    QFile af(ambigFile);
+    if (!require(af.open(QIODevice::WriteOnly), "ambig file")) return false;
+    af.write("fixture");
+    af.close();
+    Student deptA = existing; deptA.id = 1; deptA.department = QStringLiteral("信息技术部");
+    Student deptB = existing; deptB.id = 2; deptB.department = QStringLiteral("现代农业部");
+    const PhotoImportPlan ambigPlan = buildPhotoImportPlan({deptA, deptB}, ambigTemp.path());
+    return require(ambigPlan.importableUnmatched.isEmpty(),
+                   "ambiguous class department must not produce importable unmatched candidate");
+}
+
+bool testUnifiedPhotoMatchingWorkflow()
+{
+    QTemporaryDir temp;
+    if (!require(temp.isValid(), "unified photo temp dir must be created")) return false;
+    const QDir root(temp.path());
+    auto touch = [&root](const QString &relPath) -> QString {
+        const QString full = QDir::cleanPath(root.filePath(relPath));
+        if (!QDir().mkpath(QFileInfo(full).absolutePath())) return {};
+        QFile f(full);
+        if (!f.open(QIODevice::WriteOnly)) return {};
+        f.write("fixture");
+        return full;
+    };
+
+    // 1) Empty DB scan must succeed without requiring classes in DB
+    const QString pEmptyNew = touch(QStringLiteral("信息技术部/26新班/新同学-走读.jpg"));
+    const QString pFlat = touch(QStringLiteral("任意目录/无照片学生.jpg"));
+    const QString pSameNameMatch = touch(QStringLiteral("任意目录/已存在甲.jpg"));
+    const QString pSameNameMismatch = touch(QStringLiteral("任意目录/冒名乙.jpg"));
+    const QString pSimNameMatch = touch(QStringLiteral("任意目录/相似甲.jpg"));
+    const QString pSimNameMismatch = touch(QStringLiteral("任意目录/冒名相似.jpg"));
+    const QString pExistingDiff = touch(QStringLiteral("任意目录/已有照片丙.jpg"));
+    const QString pDupName = touch(QStringLiteral("任意目录/重名丁.jpg"));
+    const QString pBatchDup1 = touch(QStringLiteral("信息技术部/26新班/批重一-住宿.jpg"));
+    const QString pBatchDup2 = touch(QStringLiteral("信息技术部/26新班/批重二-住宿.jpg"));
+    const QString pNoGenderAuto = touch(QStringLiteral("信息技术部/26新班/缺性别推测-住宿.jpg"));
+    const QString pIncomplete = touch(QStringLiteral("任意目录/信息不全.jpg"));
+    const QString existingValidPhoto = touch(QStringLiteral("existing/已有照片丙原图.jpg"));
+
+    QString scanErr;
+    const QVector<ScannedPhoto> emptyDbScan = scanPhotosForImport({}, {temp.path()}, &scanErr);
+    if (!require(scanErr.isEmpty() && emptyDbScan.size() >= 12,
+                 "scanPhotosForImport must succeed even with empty DB and flat folders")) return false;
+
+    // 2) Full classification matrix
+    QVector<Student> db;
+    Student sNoPhoto{1, QStringLiteral("26"), QStringLiteral("信息技术部"), QStringLiteral("26计算机"),
+                     QStringLiteral("无照片学生"), QStringLiteral("男"), QStringLiteral("走读"), QString()};
+    Student sExistA{2, QStringLiteral("26"), QStringLiteral("信息技术部"), QStringLiteral("26计算机"),
+                    QStringLiteral("已存在甲"), QStringLiteral("女"), QStringLiteral("住宿"), existingValidPhoto};
+    Student sExistA2{3, QStringLiteral("26"), QStringLiteral("信息技术部"), QStringLiteral("26计算机"),
+                     QStringLiteral("相似甲"), QStringLiteral("男"), QStringLiteral("走读"), existingValidPhoto};
+    Student sExistC{4, QStringLiteral("26"), QStringLiteral("信息技术部"), QStringLiteral("26计算机"),
+                    QStringLiteral("已有照片丙"), QStringLiteral("女"), QStringLiteral("住宿"), existingValidPhoto};
+    Student sDup1{5, QStringLiteral("26"), QStringLiteral("信息技术部"), QStringLiteral("26一班"),
+                  QStringLiteral("重名丁"), QStringLiteral("男"), QStringLiteral("住宿"), QString()};
+    Student sDup2{6, QStringLiteral("26"), QStringLiteral("现代农业部"), QStringLiteral("26二班"),
+                  QStringLiteral("重名丁"), QStringLiteral("女"), QStringLiteral("走读"), QString()};
+    db << sNoPhoto << sExistA << sExistA2 << sExistC << sDup1 << sDup2;
+
+    const QVector<ScannedPhoto> scanned = scanPhotosForImport(db, {temp.path()}, &scanErr);
+    if (!require(scanErr.isEmpty(), "scanPhotosForImport with DB must succeed")) return false;
+
+    QMap<QString, PhotoFaceAnalysis> analyses;
+    auto makeOk = [](const QString &path, const QString &gender = QString(), double conf = 0.95) {
+        PhotoFaceAnalysis a;
+        a.photoPath = path;
+        a.status = QStringLiteral("ok");
+        a.predictedGender = gender;
+        a.genderConfidence = conf;
+        return a;
+    };
+    analyses.insert(pEmptyNew, makeOk(pEmptyNew, QStringLiteral("女"), 0.96));
+    analyses.insert(pFlat, makeOk(pFlat, QStringLiteral("男"), 0.92));
+
+    {
+        auto a = makeOk(pSameNameMatch, QStringLiteral("女"));
+        a.sameImage = true; a.sameImageStudentId = sExistA.id; a.sameImageStudentName = sExistA.name;
+        a.sameImageStudentClass = sExistA.className; a.sameImagePhotoPath = sExistA.photoPath;
+        analyses.insert(pSameNameMatch, a);
+    }
+    {
+        auto a = makeOk(pSameNameMismatch, QStringLiteral("女"));
+        a.sameImage = true; a.sameImageStudentId = sExistA.id; a.sameImageStudentName = sExistA.name;
+        a.sameImageStudentClass = sExistA.className; a.sameImagePhotoPath = sExistA.photoPath;
+        analyses.insert(pSameNameMismatch, a);
+    }
+    {
+        auto a = makeOk(pSimNameMatch, QStringLiteral("男"));
+        a.similarFace = true; a.matchedStudentId = sExistA2.id; a.matchedStudentName = sExistA2.name;
+        a.matchedStudentClass = sExistA2.className; a.matchedPhotoPath = sExistA2.photoPath;
+        a.similarity = 0.72;
+        analyses.insert(pSimNameMatch, a);
+    }
+    {
+        auto a = makeOk(pSimNameMismatch, QStringLiteral("男"));
+        a.similarFace = true; a.matchedStudentId = sExistA2.id; a.matchedStudentName = sExistA2.name;
+        a.matchedStudentClass = sExistA2.className; a.matchedPhotoPath = sExistA2.photoPath;
+        a.similarity = 0.68;
+        analyses.insert(pSimNameMismatch, a);
+    }
+    analyses.insert(pExistingDiff, makeOk(pExistingDiff, QStringLiteral("女")));
+    analyses.insert(pDupName, makeOk(pDupName, QStringLiteral("男")));
+    analyses.insert(pBatchDup1, makeOk(pBatchDup1, QStringLiteral("男")));
+    {
+        auto a = makeOk(pBatchDup2, QStringLiteral("男"));
+        a.batchDuplicateOf = pBatchDup1;
+        a.batchDuplicateReason = QStringLiteral("same_image");
+        a.batchSimilarity = 1.0;
+        analyses.insert(pBatchDup2, a);
+    }
+    analyses.insert(pNoGenderAuto, makeOk(pNoGenderAuto, QString(), 0.0));
+    analyses.insert(pIncomplete, makeOk(pIncomplete, QStringLiteral("女")));
+
+    const QVector<PhotoMatchDecision> autoDec = classifyPhotoImports(db, scanned, analyses, true, true);
+    QMap<QString, PhotoMatchDecision> byPath;
+    for (const auto &d : autoDec) byPath.insert(d.scanned.photoPath, d);
+
+    if (!require(byPath.value(pFlat).category == PhotoMatchCategory::LinkExisting
+                     && byPath.value(pFlat).autoSelected
+                     && byPath.value(pFlat).targetStudentId == sNoPhoto.id,
+                 "flat folder photo must link unique existing student without photo")) return false;
+    if (!require(byPath.value(pEmptyNew).category == PhotoMatchCategory::AddNew
+                     && byPath.value(pEmptyNew).autoSelected
+                     && byPath.value(pEmptyNew).candidateStudent.gender == QStringLiteral("女"),
+                 "complete new student with predicted gender must auto-select as AddNew")) return false;
+    if (!require(byPath.value(pSameNameMatch).category == PhotoMatchCategory::SameImage
+                     && !byPath.value(pSameNameMatch).autoSelected
+                     && byPath.value(pSameNameMatch).reason == PhotoReviewReason::SameImageNameMatch,
+                 "same image + matching name must go to SameImage")) return false;
+    if (!require(byPath.value(pSameNameMismatch).category == PhotoMatchCategory::SameImage
+                     && byPath.value(pSameNameMismatch).reason == PhotoReviewReason::SameImageNameMismatch,
+                 "same image + mismatched name must go to SameImage")) return false;
+    if (!require(byPath.value(pSimNameMatch).category == PhotoMatchCategory::SimilarFace
+                     && byPath.value(pSimNameMatch).reason == PhotoReviewReason::SimilarFaceNameMatch,
+                 "similar face + matching name must go to SimilarFace")) return false;
+    if (!require(byPath.value(pSimNameMismatch).category == PhotoMatchCategory::SimilarFace
+                     && byPath.value(pSimNameMismatch).reason == PhotoReviewReason::SimilarFaceNameMismatch,
+                 "similar face + mismatched name must go to SimilarFace")) return false;
+    if (!require(byPath.value(pExistingDiff).category == PhotoMatchCategory::SimilarFace
+                     && byPath.value(pExistingDiff).reason == PhotoReviewReason::ExistingPhotoFaceMismatch,
+                 "existing valid photo with non-matching face must go to SimilarFace")) return false;
+    if (!require(byPath.value(pDupName).category == PhotoMatchCategory::PendingReview
+                     && byPath.value(pDupName).reason == PhotoReviewReason::MultipleNameMatches
+                     && byPath.value(pDupName).ambiguousTargets.size() == 2,
+                 "multiple name matches must go to PendingReview with candidates")) return false;
+    if (!require(byPath.value(pBatchDup2).category == PhotoMatchCategory::SameImage
+                     && byPath.value(pBatchDup2).reason == PhotoReviewReason::BatchDuplicate,
+                 "batch same_image duplicate must go to SameImage")) return false;
+    if (!require(byPath.value(pIncomplete).category == PhotoMatchCategory::PendingReview
+                     && byPath.value(pIncomplete).reason == PhotoReviewReason::IncompleteInfo,
+                 "incomplete new photo must go to PendingReview")) return false;
+    if (!require(byPath.value(pNoGenderAuto).category == PhotoMatchCategory::PendingReview
+                     && byPath.value(pNoGenderAuto).reason == PhotoReviewReason::MissingGender,
+                 "auto-gender mode must send unpredicted gender row to PendingReview")) return false;
+
+    // MatchOnly mode: links existing, skips new candidates with ModeSkipped
+    const QVector<PhotoMatchDecision> matchOnlyDec = classifyPhotoImports(
+        db, scanned, analyses, true, true, PhotoImportMode::MatchOnly);
+    QMap<QString, PhotoMatchDecision> matchOnlyByPath;
+    for (const auto &d : matchOnlyDec) {
+        if (!require(d.category != PhotoMatchCategory::AddNew,
+                     "MatchOnly mode must not auto-create AddNew entries")) return false;
+        matchOnlyByPath.insert(d.scanned.photoPath, d);
+    }
+    if (!require(matchOnlyByPath.value(pFlat).category == PhotoMatchCategory::LinkExisting
+                     && matchOnlyByPath.value(pEmptyNew).category == PhotoMatchCategory::PendingReview
+                     && matchOnlyByPath.value(pEmptyNew).reason == PhotoReviewReason::ModeSkipped,
+                 "MatchOnly mode must link existing and skip new candidates")) return false;
+
+    // AppendOnly mode: adds new, skips existing no-photo student with ModeSkipped, keeps SameImage/SimilarFace separate
+    const QVector<PhotoMatchDecision> appendOnlyDec = classifyPhotoImports(
+        db, scanned, analyses, true, true, PhotoImportMode::AppendOnly);
+    QMap<QString, PhotoMatchDecision> appendOnlyByPath;
+    for (const auto &d : appendOnlyDec) {
+        if (!require(d.category != PhotoMatchCategory::LinkExisting,
+                     "AppendOnly mode must not auto-link existing students")) return false;
+        appendOnlyByPath.insert(d.scanned.photoPath, d);
+    }
+    if (!require(appendOnlyByPath.value(pEmptyNew).category == PhotoMatchCategory::AddNew
+                     && appendOnlyByPath.value(pFlat).category == PhotoMatchCategory::PendingReview
+                     && appendOnlyByPath.value(pFlat).reason == PhotoReviewReason::ModeSkipped
+                     && appendOnlyByPath.value(pSameNameMatch).category == PhotoMatchCategory::SameImage
+                     && appendOnlyByPath.value(pSimNameMatch).category == PhotoMatchCategory::SimilarFace,
+                 "AppendOnly mode must add new, skip existing links, and keep duplicate tabs separate")) return false;
+
+    // Ignore-gender mode promotes MissingGender-only candidate to auto-selected AddNew
+    const QVector<PhotoMatchDecision> ignoreDec = classifyPhotoImports(db, scanned, analyses, true, false);
+    for (const auto &d : ignoreDec) {
+        if (d.scanned.photoPath == pNoGenderAuto) {
+            return require(d.category == PhotoMatchCategory::AddNew
+                               && d.autoSelected
+                               && d.candidateStudent.gender.isEmpty(),
+                           "ignore-gender mode must promote missing-gender candidate to AddNew");
+        }
+    }
+    return false;
+}
+
+bool testTableImportAndUpsertAndRelocate()
+{
+    QTemporaryDir temp;
+    if (!require(temp.isValid(), "table import temp dir must be created")) return false;
+    const QDir dir(temp.path());
+
+    // 1) CSV access-control auto-detection
+    const QString acCsv = dir.filePath(QStringLiteral("access.csv"));
+    {
+        QFile f(acCsv);
+        if (!require(f.open(QIODevice::WriteOnly), "write access csv")) return false;
+        const QString text = QStringLiteral(
+            "人员编号,组织名称,人员名称,性别\r\n"
+            "1001,华姿中专/26级学生/信息技术部/26计算机/住宿,张三,1\r\n"
+            "1002,华姿中专/教师,李老师,2\r\n");
+        f.write(QByteArray::fromHex("efbbbf") + text.toUtf8());
+    }
+    const auto acWb = TableImport::loadWorkbook(acCsv);
+    if (!require(acWb.error.isEmpty() && acWb.detectedFormat == TableImport::TableFormat::AccessControl,
+                 "CSV access-control export must auto-detect")) return false;
+    const auto acParsed = TableImport::parseWorkbook(acWb, TableImport::TableFormat::Auto);
+    if (!require(acParsed.error.isEmpty() && acParsed.students.size() == 1
+                     && acParsed.skippedNonStudents == 1
+                     && acParsed.students.first().extras.value(QStringLiteral("人员编号")) == QStringLiteral("1001"),
+                 "CSV access-control must retain student and reject staff")) return false;
+
+    // 2) Real sample workbooks auto-detection
+    const QString sampleAcPath = QDir(QString::fromUtf8(BADGE_SYSTEM_SOURCE_DIR))
+                                     .filePath(QStringLiteral("resources/人员信息文件示例.xlsx"));
+    const auto sampleAcWb = TableImport::loadWorkbook(sampleAcPath);
+    if (!require(sampleAcWb.error.isEmpty()
+                     && sampleAcWb.detectedFormat == TableImport::TableFormat::AccessControl,
+                 "sample access-control xlsx must auto-detect")) return false;
+
+    const QString rosterRoot = QDir(QString::fromUtf8(BADGE_SYSTEM_SOURCE_DIR))
+                                   .filePath(QStringLiteral("resources/花名册"));
+    const QStringList rosterXlsx = QDir(rosterRoot).entryList({QStringLiteral("*.xlsx")}, QDir::Files);
+    if (!rosterXlsx.isEmpty()) {
+        const auto rosterWb = TableImport::loadWorkbook(QDir(rosterRoot).filePath(rosterXlsx.first()));
+        if (!require(rosterWb.error.isEmpty()
+                         && rosterWb.detectedFormat == TableImport::TableFormat::Roster,
+                     "multi-sheet roster xlsx must auto-detect")) return false;
+    }
+
+    // 3) planImport strategies + dedupe + staging reconciliation
+    DbManager db;
+    if (!require(db.open(dir.filePath(QStringLiteral("upsert.db"))) && db.initSchema(),
+                 "upsert db must initialize")) return false;
+
+    Student existing;
+    existing.cohort = QStringLiteral("26");
+    existing.department = QStringLiteral("信息技术部");
+    existing.className = QStringLiteral("26计算机");
+    existing.name = QStringLiteral("张三");
+    existing.gender = QStringLiteral("男");
+    existing.photoPath = QStringLiteral("D:/existing/zhangsan.jpg");
+    // boarding intentionally empty
+    if (!require(db.insertOne(existing), "seed existing student")) return false;
+    const QVector<Student> existingRows = db.getAll();
+    const int zhangId = existingRows.first().id;
+
+    Student incFill = existing;
+    incFill.boarding = QStringLiteral("住宿");
+    incFill.gender = QStringLiteral("女"); // FillEmpty must preserve existing "男"
+    incFill.photoPath.clear();             // Must preserve existing photoPath
+    incFill.extras.insert(QStringLiteral("人员编号"), QStringLiteral("A001"));
+
+    Student incDupInFile = incFill;
+    Student incNew;
+    incNew.cohort = QStringLiteral("26");
+    incNew.department = QStringLiteral("现代农业部");
+    incNew.className = QStringLiteral("26园艺");
+    incNew.name = QStringLiteral("李四");
+    incNew.gender = QStringLiteral("女");
+    incNew.boarding = QStringLiteral("走读");
+
+    const auto fillPlan = TableImport::planImport(
+        {incFill, incDupInFile, incNew}, existingRows, {}, TableImport::DuplicateStrategy::FillEmpty);
+    if (!require(fillPlan.insertCount == 1 && fillPlan.updateCount == 1
+                     && fillPlan.skipCount == 1 && fillPlan.inFileDuplicateCount == 1
+                     && fillPlan.toUpdate.first().id == zhangId
+                     && fillPlan.toUpdate.first().gender == QStringLiteral("男")
+                     && fillPlan.toUpdate.first().boarding == QStringLiteral("住宿")
+                     && fillPlan.toUpdate.first().photoPath == existing.photoPath,
+                 "FillEmpty must fill blanks only, preserve photoPath, and dedupe inside batch")) return false;
+
+    const auto skipPlan = TableImport::planImport(
+        {incFill, incNew}, existingRows, {}, TableImport::DuplicateStrategy::SkipExisting);
+    if (!require(skipPlan.insertCount == 1 && skipPlan.updateCount == 0 && skipPlan.skipCount == 1,
+                 "SkipExisting must skip matching student")) return false;
+
+    const auto overwritePlan = TableImport::planImport(
+        {incFill}, existingRows, {}, TableImport::DuplicateStrategy::OverwriteExisting);
+    if (!require(overwritePlan.updateCount == 1
+                     && overwritePlan.toUpdate.first().gender == QStringLiteral("女")
+                     && overwritePlan.toUpdate.first().photoPath == existing.photoPath,
+                 "OverwriteExisting must update non-empty fields without clearing photoPath")) return false;
+
+    // 4) Atomic batchUpsert + single-step Undo/Redo
+    if (!require(db.batchUpsert(fillPlan.toInsert, fillPlan.toUpdate, QStringLiteral("测试合并导入")),
+                 "batchUpsert must succeed")) return false;
+    if (!require(db.count() == 2
+                     && db.get(zhangId).boarding == QStringLiteral("住宿")
+                     && db.extrasOf(zhangId).value(QStringLiteral("人员编号")) == QStringLiteral("A001"),
+                 "batchUpsert must insert new and update existing with extras")) return false;
+    if (!require(db.undoPersonHistory() && db.count() == 1
+                     && db.get(zhangId).boarding.isEmpty(),
+                 "single undo must revert entire batchUpsert atomically")) return false;
+    if (!require(db.redoPersonHistory() && db.count() == 2
+                     && db.get(zhangId).boarding == QStringLiteral("住宿"),
+                 "single redo must reapply entire batchUpsert atomically")) return false;
+
+    // 5) RosterStaging::updatePhotoOnly on an isReady() staged student
+    RosterStaging staging;
+    if (!require(staging.open(dir.filePath(QStringLiteral("staging.db"))), "open staging")) return false;
+    Student readyStu;
+    readyStu.cohort = QStringLiteral("26");
+    readyStu.department = QStringLiteral("信息技术部");
+    readyStu.className = QStringLiteral("26计算机");
+    readyStu.name = QStringLiteral("王五");
+    readyStu.gender = QStringLiteral("男");
+    if (!require(staging.upsert({readyStu}, QStringLiteral("花名册.xlsx")) == 1, "upsert staged")) return false;
+    Student readyFill = readyStu;
+    readyFill.boarding = QStringLiteral("走读");
+    const auto rec = staging.reconcile({readyFill});
+    if (!require(staging.applyReconciliation(rec, QStringLiteral("门禁.xlsx"))
+                     && staging.all().first().isReady(),
+                 "staged student must reach ready state")) return false;
+    const int stagedId = staging.all().first().id;
+    const QString photoForReady = QStringLiteral("E:/photos/wangwu.jpg");
+    if (!require(staging.updatePhotoOnly({{stagedId, photoForReady}}, QStringLiteral("照片目录"))
+                     && staging.all().first().student.photoPath == photoForReady
+                     && staging.all().first().student.gender == QStringLiteral("男")
+                     && staging.all().first().student.boarding == QStringLiteral("走读"),
+                 "updatePhotoOnly must link photo on ready staged student without altering fields")) return false;
+
+    // 6) relocateBrokenPhotoPaths
+    const QString newPhotoDir = dir.filePath(QStringLiteral("new_photos/26计算机"));
+    if (!require(QDir().mkpath(newPhotoDir), "mkpath new photos")) return false;
+    const QString relocatedA = QDir::cleanPath(QDir(newPhotoDir).filePath(QStringLiteral("张三-住宿.jpg")));
+    const QString relocatedB = QDir::cleanPath(QDir(newPhotoDir).filePath(QStringLiteral("李四-走读.jpg")));
+    for (const QString &p : {relocatedA, relocatedB}) {
+        QFile f(p);
+        if (!require(f.open(QIODevice::WriteOnly), "write relocated photo")) return false;
+        f.write("img");
+    }
+    Student brokenPrefix = existing;
+    brokenPrefix.id = 10;
+    brokenPrefix.photoPath = QStringLiteral("Z:/old_pc/photos/26计算机/张三-住宿.jpg");
+    Student brokenName = incNew;
+    brokenName.id = 11;
+    brokenName.photoPath = QStringLiteral("Y:/other_place/李四-走读.jpg");
+    Student missingFile = incNew;
+    missingFile.id = 12;
+    missingFile.photoPath = QStringLiteral("Y:/other_place/不存在.jpg");
+    const PhotoRelocationResult rel = relocateBrokenPhotoPaths(
+        {brokenPrefix, brokenName, missingFile},
+        QStringLiteral("Z:/old_pc/photos"),
+        dir.filePath(QStringLiteral("new_photos")));
+    return require(rel.brokenCount == 3
+                       && rel.repairedPaths.size() == 2
+                       && rel.repairedPaths.value(10) == relocatedA
+                       && rel.repairedPaths.value(11) == relocatedB
+                       && rel.stillMissingCount == 1,
+                   "relocateBrokenPhotoPaths must repair by prefix swap and unique filename fallback");
+}
+
+bool testBackupManagerAndVersionCompare()
+{
+    // 1) Naming & classification
+    const QDateTime now(QDate(2026, 12, 29), QTime(14, 0, 0));
+    const QString autoName = BackupManager::makeBackupFileName(QStringLiteral("students"), false, now);
+    const QString manualName = BackupManager::makeBackupFileName(QStringLiteral("students"), true, now);
+    if (!require(!BackupManager::isManualBackupFileName(autoName)
+                     && BackupManager::backupKindLabel(autoName) == QStringLiteral("自动备份"),
+                 "auto backup naming/classification")) return false;
+    if (!require(BackupManager::isManualBackupFileName(manualName)
+                     && BackupManager::backupKindLabel(manualName) == QStringLiteral("手动备份"),
+                 "manual backup naming/classification")) return false;
+    if (!require(BackupManager::isManualBackupFileName(QStringLiteral("2026-12-29_14-00-00_students_manual_ab12.db")),
+                 "manual backup with suffix must be classified as manual")) return false;
+    if (!require(BackupManager::backupKindLabel(QStringLiteral("2026-12-29_14-00-00_students_before_import.db"))
+                     == QStringLiteral("导入前备份")
+                     && BackupManager::backupKindLabel(QStringLiteral("2026-12-29_14-00-00_students_before_restore.db"))
+                            == QStringLiteral("回滚前备份"),
+                 "safety backup kind labels")) return false;
+
+    // 2) Interval scheduling (default 6 hours; manual backup does not delay auto schedule)
+    if (!require(BackupManager::shouldRunAutoBackup({}, 6, now),
+                 "should run auto backup when no backups exist")) return false;
+    BackupManager::BackupEntry recentManual;
+    recentManual.isManual = true;
+    recentManual.kindLabel = QStringLiteral("手动备份");
+    recentManual.modifiedAt = now.addSecs(-60);
+    if (!require(BackupManager::shouldRunAutoBackup({recentManual}, 6, now),
+                 "recent manual backup must not suppress auto backup")) return false;
+    BackupManager::BackupEntry recentAuto;
+    recentAuto.isManual = false;
+    recentAuto.kindLabel = QStringLiteral("自动备份");
+    recentAuto.modifiedAt = now.addSecs(-5 * 3600);
+    if (!require(!BackupManager::shouldRunAutoBackup({recentAuto}, 6, now),
+                 "auto backup within 6h must skip")) return false;
+    BackupManager::BackupEntry expiredAuto = recentAuto;
+    expiredAuto.modifiedAt = now.addSecs(-6 * 3600 - 1);
+    if (!require(BackupManager::shouldRunAutoBackup({expiredAuto, recentManual}, 6, now),
+                 "expired auto backup (>6h) must trigger even with newer manual backup")) return false;
+
+    // 3) Auto-only pruning (manual backups NEVER deleted even if exceeding cap)
+    QTemporaryDir temp;
+    if (!require(temp.isValid(), "backup temp dir")) return false;
+    const QDir dir(temp.path());
+    auto writeFixture = [&](const QString &name, int sizeBytes, const QDateTime &mtime) -> QString {
+        const QString p = dir.filePath(name);
+        QFile f(p);
+        if (!f.open(QIODevice::WriteOnly)) return {};
+        f.write(QByteArray(sizeBytes, 'x'));
+        f.setFileTime(mtime, QFileDevice::FileModificationTime);
+        f.close();
+        return p;
+    };
+
+    const QString oldAuto = writeFixture(
+        BackupManager::makeBackupFileName(QStringLiteral("students"), false, now.addSecs(-12 * 3600)),
+        1000, now.addSecs(-12 * 3600));
+    const QString midAuto = writeFixture(
+        BackupManager::makeBackupFileName(QStringLiteral("students"), false, now.addSecs(-6 * 3600)),
+        1000, now.addSecs(-6 * 3600));
+    const QString newAuto = writeFixture(
+        BackupManager::makeBackupFileName(QStringLiteral("students"), false, now),
+        1000, now);
+    const QString bigManual = writeFixture(
+        BackupManager::makeBackupFileName(QStringLiteral("students"), true, now.addSecs(-24 * 3600)),
+        2500, now.addSecs(-24 * 3600));
+
+    // Total = 5500; limit = 2200 -> deletes all unprotected autos, NEVER deletes bigManual!
+    const BackupManager::PruneResult res = BackupManager::pruneAutoBackups(
+        temp.path(), QStringLiteral("students"), 2200, newAuto);
+    if (!require(res.removedCount == 2
+                     && !QFileInfo::exists(oldAuto)
+                     && !QFileInfo::exists(midAuto)
+                     && QFileInfo::exists(newAuto)
+                     && QFileInfo::exists(bigManual),
+                 "pruneAutoBackups must remove oldest unprotected auto backups and never remove manual or protected")) return false;
+
+    // 4) Semantic version comparison
+    return require(BackupManager::compareVersions(QStringLiteral("3.0.0"), QStringLiteral("v3.0.0")) == 0
+                       && BackupManager::compareVersions(QStringLiteral("v3.0.0"), QStringLiteral("v3.0.1")) < 0
+                       && BackupManager::compareVersions(QStringLiteral("3.0.2"), QStringLiteral("3.0.10")) < 0
+                       && BackupManager::compareVersions(QStringLiteral("3.1.0"), QStringLiteral("3.0.99")) > 0
+                       && BackupManager::compareVersions(QStringLiteral("3.0.0-beta.1"), QStringLiteral("3.0.0")) < 0
+                       && BackupManager::compareVersions(QStringLiteral("3.0.0"), QStringLiteral("2.9.9")) > 0,
+                   "semantic version comparison");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -664,8 +1244,12 @@ int main(int argc, char **argv)
                     && testPersonHistoryBranchesAndRevert()
                     && testPersonHistoryIndependentOperations()
                     && testPersonHistorySubtreeDelete()
+                    && testUnmatchedPhotoImportCandidates()
+                    && testUnifiedPhotoMatchingWorkflow()
+                    && testBackupManagerAndVersionCompare()
                     && (unitOnly || (testAccessControlSampleWorkbook()
-                                     && testRosterImportAndStaging()));
+                                     && testRosterImportAndStaging()
+                                     && testTableImportAndUpsertAndRelocate()));
     const bool photosOk = (unitOnly || testPhotoImportSamples())
                           && testPrintRenderingExcludesPhoto();
     if (ok && photosOk) std::cout << "All core tests passed\n";

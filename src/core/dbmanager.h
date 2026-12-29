@@ -22,6 +22,9 @@ public:
     void close();
 
     int batchInsert(const QVector<Student> &list);
+    bool batchUpsert(const QVector<Student> &toInsert,
+                     const QVector<Student> &toUpdate,
+                     const QString &historyLabel = QString());
     bool insertOne(const Student &s);
     bool updateOne(const Student &s);
     bool updatePhotoPaths(const QMap<int, QString> &photoPaths);
@@ -104,6 +107,8 @@ public:
     bool upsertPrintTask(const TaskProto::PrintTask &t);
     bool updatePrintTaskStatus(const QString &taskKey, const QString &status,
                                const QString &finishedAt = QString());
+    bool updatePrintTaskPickup(const QString &taskKey, bool pickedUp,
+                               const QString &pickedUpAt = QString());
     // 按 状态/走读住宿/关键字 过滤; 关键字匹配 姓名/班级/来源; 空参数=不过滤
     QVector<TaskProto::PrintTask> printTasks(const QString &status = QString(),
                                              const QString &boarding = QString(),

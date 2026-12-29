@@ -111,6 +111,8 @@ QJsonObject taskToJson(const PrintTask &t)
     o.insert(QStringLiteral("slave_id"), t.slaveId);
     o.insert(QStringLiteral("submitted_at"), t.submittedAt);
     o.insert(QStringLiteral("finished_at"), t.finishedAt);
+    o.insert(QStringLiteral("picked_up"), t.pickedUp);
+    o.insert(QStringLiteral("picked_up_at"), t.pickedUpAt);
     return o;
 }
 
@@ -137,6 +139,8 @@ PrintTask taskFromJson(const QJsonObject &o)
     t.slaveId = o.value(QStringLiteral("slave_id")).toString();
     t.submittedAt = o.value(QStringLiteral("submitted_at")).toString();
     t.finishedAt = o.value(QStringLiteral("finished_at")).toString();
+    t.pickedUp = o.value(QStringLiteral("picked_up")).toBool(false);
+    t.pickedUpAt = o.value(QStringLiteral("picked_up_at")).toString();
     return t;
 }
 
@@ -294,13 +298,17 @@ QJsonObject makeAckTask(const QString &taskKey, bool ok,
 }
 
 QJsonObject makeTaskStatus(const QString &taskKey, const QString &status,
-                           const QString &finishedAt)
+                           const QString &finishedAt,
+                           bool pickedUp,
+                           const QString &pickedUpAt)
 {
     QJsonObject o;
     o.insert(QStringLiteral("type"), typeId(Type::TaskStatus));
     o.insert(QStringLiteral("task_key"), taskKey);
     o.insert(QStringLiteral("status"), status);
     o.insert(QStringLiteral("finished_at"), finishedAt);
+    o.insert(QStringLiteral("picked_up"), pickedUp);
+    o.insert(QStringLiteral("picked_up_at"), pickedUpAt);
     return o;
 }
 

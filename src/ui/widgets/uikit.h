@@ -12,6 +12,7 @@ class QAbstractButton;
 class QApplication;
 class QDialog;
 class QLabel;
+class QMenu;
 class QPropertyAnimation;
 class QTabBar;
 class QTabWidget;
@@ -49,8 +50,10 @@ void applyTheme(QApplication *app, QWidget *mainWindow, bool dark, bool transluc
 bool isDarkPalette(const QWidget *widget = nullptr);
 void applyWindowTitleBarTheme(QWidget *window, bool dark);
 
-// Smooth wheel scrolling & animated tab page transitions (respect AnimationLevel).
+// Smooth wheel scrolling, smooth hover transitions, rounded popup menus & animated tab transitions.
 void installSmoothScroll(QApplication *app);
+void installSmoothHover(QApplication *app);
+void applyPopupMenuStyle(QMenu *menu);
 void installAnimatedTabWidget(QTabWidget *tabs);
 
 // Tab focus chain helpers (keep Tab focused on interactive inputs & primary actions).
@@ -85,6 +88,9 @@ void setTabAlert(QTabBar *tabBar, int index, bool active, const QString &tooltip
 
 // Ignore mouse wheel adjustments on unfocused spin boxes and forward scrolling to parent views.
 void installWheelFocusGuard(QApplication *app);
+
+// Ctrl+Wheel view scaling on any QTableView/QTableWidget across the app.
+void installTableZoom(QApplication *app);
 
 // Flat VSCode-style collapsible wireframe section.
 class CollapsibleSection : public QWidget

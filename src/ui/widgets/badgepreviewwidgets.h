@@ -8,6 +8,7 @@
 class CenteredZoomSlider;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
+class QVariantAnimation;
 
 class BadgeZoomOverlay : public QFrame
 {
@@ -33,6 +34,21 @@ private:
     std::function<void(int)> m_changed;
 };
 
+class AnimatedBadgePreviewLabel : public QLabel
+{
+public:
+    explicit AnimatedBadgePreviewLabel(QWidget *parent = nullptr);
+    void playEnterAnimation();
+    void resetEnterAnimation();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    qreal m_enterProgress = 1.0;
+    QVariantAnimation *m_enterAnim = nullptr;
+};
+
 class BadgeTransformPreview : public QLabel
 {
 public:
@@ -42,6 +58,8 @@ public:
     void setTransformCallback(std::function<void(const QRect &)> callback);
     void setElementCallback(std::function<void(BadgeElement, const QRect &, const QRect &, bool)> callback);
     bool isDragging() const { return m_activeHandle != None; }
+    void playEnterAnimation();
+    void resetEnterAnimation();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -69,4 +87,6 @@ private:
     QRect m_dragOrigin;
     std::function<void(const QRect &)> m_callback;
     std::function<void(BadgeElement, const QRect &, const QRect &, bool)> m_elementCallback;
+    qreal m_enterProgress = 1.0;
+    QVariantAnimation *m_enterAnim = nullptr;
 };

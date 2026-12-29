@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "aboutdialog.h"
+#include "backupmanager.h"
 #include "uikit.h"
 #include "commandpalette.h"
 #include "operationlogview.h"
@@ -289,10 +291,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     onRefresh();
     refreshFilters();
     updateStatus();
-    ensureDailyDatabaseBackup();
+    ensureScheduledDatabaseBackup();
     auto *backupTimer = new QTimer(this);
-    backupTimer->setInterval(60 * 60 * 1000); // 长时间运行时每小时检查一次是否已跨过 24 小时
-    connect(backupTimer, &QTimer::timeout, this, &MainWindow::ensureDailyDatabaseBackup);
+    backupTimer->setInterval(5 * 60 * 1000); // 每 5 分钟检查一次是否达到设定的自动备份间隔
+    connect(backupTimer, &QTimer::timeout, this, &MainWindow::ensureScheduledDatabaseBackup);
     backupTimer->start();
 
     // 加载历史操作日志 (最多保留最近 5000 条)
@@ -647,6 +649,8 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
     if (m_table && obj == m_table->viewport()) t = m_table;
     else if (m_badgeTable && obj == m_badgeTable->viewport()) t = m_badgeTable;
     else if (m_taskTable && obj == m_taskTable->viewport()) t = m_taskTable;
+    else if (m_pickupTable && obj == m_pickupTable->viewport()) t = m_pickupTable;
+    else if (m_completedTable && obj == m_completedTable->viewport()) t = m_completedTable;
     else if (m_regTable && obj == m_regTable->viewport()) t = m_regTable;
 
     if (t) {
@@ -938,12 +942,19 @@ void MainWindow::updateTabStatus()
         statusBar()->showMessage(QStringLiteral("胸卡制作: 当前列表 %1 人, 已勾选 %2 人")
                                      .arg(m_badgeTable->rowCount()).arg(checked));
     } else if (idx == m_tabIndexTask) {
-        int pending = 0, unpaid = 0;
+        int pending = 0, unpaid = 0, pickup = 0, completed = 0;
         const auto tasks = m_db.printTasks();
-        for (const auto &t : tasks)
-            if (t.status == QStringLiteral("待打印")) ++pending;
-            else if (t.status == QStringLiteral("待付款")) ++unpaid;
-        statusBar()->showMessage(QStringLiteral("待制作 %1  待付款 %2").arg(pending).arg(unpaid));
+        for (const auto &t : tasks) {
+            if (t.status == QStringLiteral("待付款")) ++unpaid;
+            else if (t.status == QStringLiteral("已完成")) {
+                if (t.pickedUp) ++completed;
+                else ++pickup;
+            } else if (t.status == QStringLiteral("待打印")) {
+                ++pending;
+            }
+        }
+        statusBar()->showMessage(QStringLiteral("待制作 %1  待付款 %2  待取走 %3  已完成 %4")
+                                     .arg(pending).arg(unpaid).arg(pickup).arg(completed));
     } else if (idx == m_tabIndexReg) {
         statusBar()->showMessage(QStringLiteral("登记"));
     } else if (idx == m_tabIndexRegRecords) {
@@ -1016,13 +1027,17 @@ void MainWindow::buildUi()
     appMenuBar->clear();
 
     QMenu *fileMenu = appMenuBar->addMenu(QStringLiteral("文件"));
-    makeMenuAction(fileMenu, QStringLiteral("导入 Excel…"), QKeySequence(QStringLiteral("Ctrl+Shift+I")),
+    makeMenuAction(fileMenu, QStringLiteral("导入人员表格…"), QKeySequence(QStringLiteral("Ctrl+Shift+I")),
                    requireManagement([this] { onImport(); }));
+    makeMenuAction(fileMenu, QStringLiteral("导入人员照片…"), {},
+                   requireManagement([this] { onImportPhotos(); }));
     makeMenuAction(fileMenu, QStringLiteral("导入数据库…"), {},
                    requireManagement([this] { onImportDb(); }));
     fileMenu->addSeparator();
     makeMenuAction(fileMenu, QStringLiteral("导出 Excel…"), QKeySequence(QStringLiteral("Ctrl+Shift+E")),
                    requireManagement([this] { onExportExcel(); }));
+    makeMenuAction(fileMenu, QStringLiteral("导出标准图片包…"), {},
+                   requireManagement([this] { onExportPhotoPackage(); }));
     makeMenuAction(fileMenu, QStringLiteral("导出数据库…"), {},
                    requireManagement([this] { onExportDb(); }));
     fileMenu->addSeparator();
@@ -1085,20 +1100,18 @@ void MainWindow::buildUi()
                    [showTab] { showTab(4); });
 
     QMenu *dataMenu = appMenuBar->addMenu(QStringLiteral("数据"));
-    makeMenuAction(dataMenu, QStringLiteral("导入门禁数据…"), {},
-                   requireManagement([this] { onImportAccessControl(); }));
-    makeMenuAction(dataMenu, QStringLiteral("导入花名册人员…"), {},
+    makeMenuAction(dataMenu, QStringLiteral("花名册暂存区…"), {},
                    requireManagement([this] { onImportRoster(); }));
-    makeMenuAction(dataMenu, QStringLiteral("导入并匹配图片…"), {},
-                   requireManagement([this] { onImportPhotos(); }));
-    makeMenuAction(dataMenu, QStringLiteral("导出标准图片包…"), {},
-                   requireManagement([this] { onExportPhotoPackage(); }));
-    dataMenu->addSeparator();
+    makeMenuAction(dataMenu, QStringLiteral("重定位照片路径…"), {},
+                   requireManagement([this] { onRelocatePhotoPaths(); }));
     makeMenuAction(dataMenu, QStringLiteral("生成导入模板…"),
                    QKeySequence(QStringLiteral("Ctrl+Shift+T")),
                    requireManagement([this] { onGenerateTemplate(); }));
+    dataMenu->addSeparator();
     makeMenuAction(dataMenu, QStringLiteral("自定义排序…"), {},
                    requireManagement([this] { onCustomSort(); }));
+    makeMenuAction(dataMenu, QStringLiteral("数据库备份…"), {},
+                   requireManagement([this] { onBackupManager(); }));
     makeMenuAction(dataMenu, QStringLiteral("人员还原点…"),
                    QKeySequence(QStringLiteral("Ctrl+Alt+Z")),
                    requireManagement([this] { onRestorePoints(); }));
@@ -1116,21 +1129,21 @@ void MainWindow::buildUi()
         const QString text = (m_role == 0)
             ? QStringLiteral("Ctrl+Shift+P / F1  打开命令面板\n"
                              "Ctrl+Z  撤销最近本地操作\nCtrl+Y  重做最近本地操作\n"
-                             "Ctrl+Shift+I / Ctrl+Shift+E  导入 / 导出 Excel\n"
+                             "Ctrl+Shift+I / Ctrl+Shift+E  导入人员表格 / 导出 Excel\n"
                              "Ctrl+N / Ctrl+E / Delete  添加 / 编辑 / 删除\n"
                              "F5  刷新数据\nCtrl+F  聚焦当前页面搜索框\n"
-                             "Ctrl+1～4  切换主要工作区\nCtrl+,  打开设置")
+                             "Ctrl+1～4  切换主要工作区\nCtrl+,  打开设置\n"
+                             "Ctrl+滚轮  调整任意表格视图大小")
             : QStringLiteral("F11 / Esc  进入 / 退出全屏登记\n"
                              "Ctrl+Shift+P / F1  打开命令面板\n"
                              "Ctrl+F  聚焦搜索框\n"
-                             "Ctrl+,  打开设置");
+                             "Ctrl+,  打开设置\n"
+                             "Ctrl+滚轮  调整任意表格视图大小");
         QMessageBox::information(this, QStringLiteral("快捷键说明"), text);
     });
     makeMenuAction(helpMenu, QStringLiteral("关于"), {}, [this] {
-        QMessageBox::about(this, QStringLiteral("关于 证好办"),
-                           QStringLiteral("证好办人员信息管理系统 v3.0.0\n\n"
-                                          "开源许可证：GNU General Public License v3.0 (GPL-3.0)\n"
-                                          "本软件完全开源免费，任何人可依据 GPL-3.0 协议免费使用，反对私自闭源行为。"));
+        AboutDialog dlg(this);
+        dlg.exec();
     });
 
     // 命令面板（Ctrl+Shift+P 由视图菜单动作绑定，F1 通过 QShortcut 绑定）
@@ -1187,8 +1200,15 @@ void MainWindow::buildUi()
             return;
         }
         m_lastTabIndex = index;
-        if (index == 1) refreshBadgeList();
-        if (index == m_tabIndexTask) updateTaskPreview();
+        if (index == 1) {
+            refreshBadgeList();
+            if (m_badgePreview) m_badgePreview->playEnterAnimation();
+        }
+        if (index == m_tabIndexTask) {
+            updateTaskPreview();
+            if (m_taskPreviewLabel && m_taskPreviewLabel->isVisible())
+                m_taskPreviewLabel->playEnterAnimation();
+        }
         if (m_tabs->widget(index) == m_logView && m_logView)
             QTimer::singleShot(0, m_logView, &OperationLogView::playEnterAnimation);
         m_tabs->update();
@@ -1281,24 +1301,31 @@ void MainWindow::registerCommands()
                      QStringLiteral("restore history huanyuan"), isMaster, [this] { onRestorePoints(); }});
 
     // 数据
-    commands.append({QStringLiteral("数据"), QStringLiteral("导入 Excel"), QStringLiteral("Ctrl+Shift+I"),
-                     QStringLiteral("import excel daoru"), isMaster, [this] { onImport(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入人员表格（Excel/CSV/门禁/花名册）"), QStringLiteral("Ctrl+Shift+I"),
+                     QStringLiteral("import excel csv access control menjin roster huamingce daoru"), isMaster, [this] { onImport(); }});
     commands.append({QStringLiteral("数据"), QStringLiteral("导出 Excel"), QStringLiteral("Ctrl+Shift+E"),
                      QStringLiteral("export excel daochu"), isMaster, [this] { onExportExcel(); }});
-    commands.append({QStringLiteral("数据"), QStringLiteral("导入门禁数据"), QString(),
-                     QStringLiteral("access control menjin"), isMaster, [this] { onImportAccessControl(); }});
-    commands.append({QStringLiteral("数据"), QStringLiteral("导入花名册"), QString(),
-                     QStringLiteral("roster huamingce"), isMaster, [this] { onImportRoster(); }});
-    commands.append({QStringLiteral("数据"), QStringLiteral("导入并匹配图片"), QString(),
-                     QStringLiteral("photo image tupian"), isMaster, [this] { onImportPhotos(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("花名册暂存区"), QString(),
+                     QStringLiteral("roster staging huamingce zancun"), isMaster, [this] { onImportRoster(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入人员照片（匹配/追加）"), QString(),
+                     QStringLiteral("photo image tupian zhaopian pipei zhuijia"), isMaster, [this] { onImportPhotos(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("重定位照片路径"), QString(),
+                     QStringLiteral("photo relocate repair path chongdingwei zhaopian"), isMaster, [this] { onRelocatePhotoPaths(); }});
     commands.append({QStringLiteral("数据"), QStringLiteral("导出标准图片包"), QString(),
                      QStringLiteral("export photo tupianbao"), isMaster, [this] { onExportPhotoPackage(); }});
     commands.append({QStringLiteral("数据"), QStringLiteral("生成导入模板"), QStringLiteral("Ctrl+Shift+T"),
                      QStringLiteral("template moban"), isMaster, [this] { onGenerateTemplate(); }});
-    commands.append({QStringLiteral("数据"), QStringLiteral("导入数据库"), QString(),
-                     QStringLiteral("import db shujuku"), isMaster, [this] { onImportDb(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("导入数据库（合并/替换）"), QString(),
+                     QStringLiteral("import merge db shujuku"), isMaster, [this] { onImportDb(); }});
     commands.append({QStringLiteral("数据"), QStringLiteral("导出数据库"), QString(),
                      QStringLiteral("export db shujuku"), isMaster, [this] { onExportDb(); }});
+    commands.append({QStringLiteral("数据"), QStringLiteral("数据库备份管理"), QString(),
+                     QStringLiteral("backup restore rollback beifen huigun"), isMaster, [this] { onBackupManager(); }});
+    commands.append({QStringLiteral("帮助"), QStringLiteral("关于 / 检查更新"), QString(),
+                     QStringLiteral("about update github banben gengxin"), always, [this] {
+                         AboutDialog dlg(this);
+                         dlg.exec();
+                     }});
 
     // 胸卡/任务
     commands.append({QStringLiteral("胸卡/任务"), QStringLiteral("制作胸卡"), QStringLiteral("Ctrl+M"),
@@ -1409,7 +1436,8 @@ bool MainWindow::applyTaskUndoState(const QVector<TaskProto::PrintTask> &target,
                 ok = false;
         }
         if (!m_db.upsertPrintTask(task)
-            || !m_db.updatePrintTaskStatus(task.taskKey, task.status, task.finishedAt))
+            || !m_db.updatePrintTaskStatus(task.taskKey, task.status, task.finishedAt)
+            || !m_db.updatePrintTaskPickup(task.taskKey, task.pickedUp, task.pickedUpAt))
             ok = false;
     }
     return ok;
@@ -1744,9 +1772,14 @@ static void showScaledBadgePreview(QLabel *label, const QImage &img,
     QWidget *parent = label->parentWidget();
     while (parent && !qobject_cast<QScrollArea *>(parent)) parent = parent->parentWidget();
     int availW = fallbackWidth, availH = fallbackHeight;
+    int vpW = 0, vpH = 0;
+    const bool isBadgeCanvas = (label->objectName() == QStringLiteral("badgeCanvasPreview"));
     if (auto *scroll = qobject_cast<QScrollArea *>(parent)) {
-        availW = scroll->viewport()->width() - 4;
-        availH = scroll->viewport()->height() - 4;
+        vpW = scroll->viewport()->width();
+        vpH = scroll->viewport()->height();
+        const int margin = isBadgeCanvas ? 4 : 4;
+        availW = vpW - margin;
+        availH = vpH - margin;
     }
     if (availW < 50) availW = fallbackWidth;
     if (availH < 50) availH = fallbackHeight;
@@ -1755,7 +1788,16 @@ static void showScaledBadgePreview(QLabel *label, const QImage &img,
                             qMax(1, fitSize.height() * zoomPercent / 100));
     label->setPixmap(QPixmap::fromImage(img).scaled(displaySize, Qt::KeepAspectRatio,
                                                      Qt::SmoothTransformation));
-    label->resize(displaySize);
+    if (isBadgeCanvas) {
+        // 胸卡制作预览画布至少铺满视口，100% 缩放时不触发多余滚动条，小于 100% 时依然保持全白无灰底。
+        const int targetW = (zoomPercent <= 100 && displaySize.width() <= vpW)
+            ? vpW : qMax(displaySize.width(), vpW);
+        const int targetH = (zoomPercent <= 100 && displaySize.height() <= vpH)
+            ? vpH : qMax(displaySize.height(), vpH);
+        label->resize(targetW, targetH);
+    } else {
+        label->resize(displaySize);
+    }
 }
 
 void MainWindow::showBadgePreview(const BadgePreviewImage &preview)
@@ -2643,9 +2685,7 @@ void MainWindow::applyRole(int role)
                 }
             }
         }
-        const QString mobileRegistrationUrl = registrationHost.isEmpty()
-            ? QString() : QStringLiteral("https://%1:17894/").arg(registrationHost);
-        if (!m_proofUploadServer->start(m_slaveId, m_slaveName, m_databaseDir, mobileRegistrationUrl)
+        if (!m_proofUploadServer->start(m_slaveId, m_slaveName, m_databaseDir, registrationHost)
             && m_proofUploadStateLabel) {
             m_proofUploadStateLabel->setText(
                 QStringLiteral("手机证明上传：%1").arg(m_proofUploadServer->lastError()));
@@ -2906,7 +2946,7 @@ QString MainWindow::localIpSummary() const
 
 void MainWindow::updateListenUi()
 {
-    updateWebRegistration();
+    updateMobileRegistration();
     if (!m_listenBtn) return;
     bool on = m_netServer && m_netServer->isListening();
     m_listenBtn->setText(on ? QStringLiteral("停止监听") : QStringLiteral("开始监听"));
@@ -2941,42 +2981,208 @@ void MainWindow::onListenToggled()
     saveSettings();
 }
 
+QString MainWindow::slaveDisplayName(const QString &slaveId, const QString &deviceName) const
+{
+    const QString alias = m_slaveAliases.value(slaveId).trimmed();
+    if (!alias.isEmpty()) return alias;
+    if (!deviceName.trimmed().isEmpty()) return deviceName.trimmed();
+    if (m_netServer) {
+        const QString name = m_netServer->slaveName(slaveId).trimmed();
+        if (!name.isEmpty()) return name;
+    }
+    return slaveId.left(8);
+}
+
 void MainWindow::refreshSlaveList()
 {
-    if (!m_slaveList) return;
-    m_slaveList->clear();
-    if (m_netServer)
-        m_slaveList->addItems(m_netServer->connectedSlaveNames());
+    if (!m_connectedSlavesBtn) return;
+    const auto slaves = m_netServer ? m_netServer->connectedSlaves()
+                                    : QVector<NetServer::ConnectedSlave>{};
+    m_connectedSlavesBtn->setText(QStringLiteral("已连接 %1 台").arg(slaves.size()));
+    if (slaves.isEmpty()) {
+        m_connectedSlavesBtn->setToolTip(QStringLiteral("暂无已连接的登记端\n点击打开连接管理面板"));
+    } else {
+        QStringList lines;
+        lines << QStringLiteral("已连接登记端（%1 台，点击管理）：").arg(slaves.size());
+        for (const auto &s : slaves) {
+            const QString alias = m_slaveAliases.value(s.slaveId).trimmed();
+            const QString label = alias.isEmpty()
+                ? s.slaveName
+                : QStringLiteral("%1（%2）").arg(alias, s.slaveName);
+            lines << QStringLiteral("• %1  %2  %3").arg(label, s.peer, s.connectedAt);
+        }
+        m_connectedSlavesBtn->setToolTip(lines.join(QLatin1Char('\n')));
+    }
+    refreshConnectedSlavesDialog();
+}
+
+void MainWindow::openConnectedSlavesDialog()
+{
+    if (m_connectedSlavesDialog) {
+        refreshConnectedSlavesDialog();
+        m_connectedSlavesDialog->show();
+        m_connectedSlavesDialog->raise();
+        m_connectedSlavesDialog->activateWindow();
+        return;
+    }
+    auto *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    dlg->setWindowTitle(QStringLiteral("已连接登记端管理"));
+    dlg->resize(680, 360);
+    auto *root = new QVBoxLayout(dlg);
+    auto *hint = new QLabel(QStringLiteral("可为已连接的登记端设置备注昵称（持久化保存），或一键踢出断开连接。"), dlg);
+    UiKit::setTone(hint, QStringLiteral("muted"));
+    root->addWidget(hint);
+
+    m_connectedSlavesTable = new QTableWidget(0, 5, dlg);
+    m_connectedSlavesTable->setHorizontalHeaderLabels({
+        QStringLiteral("备注昵称"), QStringLiteral("设备名"),
+        QStringLiteral("IP 地址"), QStringLiteral("接入时间"), QStringLiteral("操作")
+    });
+    m_connectedSlavesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_connectedSlavesTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    const QVector<UiKit::ColumnSpec> specs = {
+        {0, 110, 14},
+        {1, 110, 14},
+        {2, 115, 13},
+        {3, 135, 16},
+        {4, 140, 0, 140},
+    };
+    UiKit::configureTable(m_connectedSlavesTable, specs, false);
+    m_connectedSlavesTable->verticalHeader()->setDefaultSectionSize(38);
+    root->addWidget(m_connectedSlavesTable, 1);
+
+    m_connectedSlavesEmptyLabel = new QLabel(QStringLiteral("当前没有已连接的登记端"), dlg);
+    m_connectedSlavesEmptyLabel->setAlignment(Qt::AlignCenter);
+    UiKit::setTone(m_connectedSlavesEmptyLabel, QStringLiteral("muted"));
+    root->addWidget(m_connectedSlavesEmptyLabel);
+
+    auto *closeBtn = new QPushButton(QStringLiteral("关闭"), dlg);
+    connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::close);
+    root->addWidget(UiKit::makeDialogFooter(nullptr, closeBtn));
+    UiKit::polishDialog(dlg);
+
+    connect(dlg, &QObject::destroyed, this, [this] {
+        m_connectedSlavesDialog.clear();
+        m_connectedSlavesTable = nullptr;
+        m_connectedSlavesEmptyLabel = nullptr;
+    });
+
+    m_connectedSlavesDialog = dlg;
+    refreshConnectedSlavesDialog();
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void MainWindow::refreshConnectedSlavesDialog()
+{
+    if (!m_connectedSlavesDialog || !m_connectedSlavesTable) return;
+    const auto slaves = m_netServer ? m_netServer->connectedSlaves()
+                                    : QVector<NetServer::ConnectedSlave>{};
+    const bool empty = slaves.isEmpty();
+    m_connectedSlavesTable->setVisible(!empty);
+    if (m_connectedSlavesEmptyLabel) m_connectedSlavesEmptyLabel->setVisible(empty);
+    m_connectedSlavesTable->setRowCount(slaves.size());
+
+    for (int row = 0; row < slaves.size(); ++row) {
+        const auto &s = slaves[row];
+        const QString alias = m_slaveAliases.value(s.slaveId).trimmed();
+        auto *aliasItem = new QTableWidgetItem(alias.isEmpty() ? QStringLiteral("—") : alias);
+        aliasItem->setData(Qt::UserRole, s.slaveId);
+        if (alias.isEmpty()) aliasItem->setForeground(palette().color(QPalette::PlaceholderText));
+        m_connectedSlavesTable->setItem(row, 0, aliasItem);
+        m_connectedSlavesTable->setItem(row, 1, new QTableWidgetItem(s.slaveName));
+        m_connectedSlavesTable->setItem(row, 2, new QTableWidgetItem(s.peer));
+        m_connectedSlavesTable->setItem(row, 3, new QTableWidgetItem(s.connectedAt));
+
+        auto *actionWrap = new QWidget(m_connectedSlavesTable);
+        auto *actionLayout = new QHBoxLayout(actionWrap);
+        actionLayout->setContentsMargins(6, 2, 6, 2);
+        actionLayout->setSpacing(6);
+        auto *renameBtn = new QPushButton(QStringLiteral("改备注"), actionWrap);
+        renameBtn->setFixedHeight(26);
+        renameBtn->setStyleSheet(QStringLiteral("min-height:24px;padding:2px 8px;"));
+        auto *kickBtn = new QPushButton(QStringLiteral("踢出"), actionWrap);
+        kickBtn->setFixedHeight(26);
+        kickBtn->setStyleSheet(QStringLiteral("min-height:24px;padding:2px 8px;"));
+        UiKit::setButtonVariant(kickBtn, QStringLiteral("danger"));
+        actionLayout->addWidget(renameBtn);
+        actionLayout->addWidget(kickBtn);
+
+        const QString slaveId = s.slaveId;
+        const QString deviceName = s.slaveName;
+        connect(renameBtn, &QPushButton::clicked, actionWrap, [this, slaveId, deviceName] {
+            QString nextAlias = m_slaveAliases.value(slaveId);
+            if (!UiKit::promptText(m_connectedSlavesDialog ? static_cast<QWidget *>(m_connectedSlavesDialog.data()) : this,
+                                   QStringLiteral("修改登记端备注昵称"),
+                                   QStringLiteral("设备：%1\n留空将恢复显示设备原名：").arg(deviceName),
+                                   &nextAlias,
+                                   QStringLiteral("例如：一楼登记台 / 教务处"))) {
+                return;
+            }
+            nextAlias = nextAlias.trimmed();
+            if (nextAlias.isEmpty()) m_slaveAliases.remove(slaveId);
+            else m_slaveAliases.insert(slaveId, nextAlias);
+            saveSettings();
+            logOperation(QStringLiteral("修改登记端备注"),
+                         QStringLiteral("%1 → %2").arg(deviceName, nextAlias.isEmpty() ? deviceName : nextAlias));
+            refreshSlaveList();
+        });
+        connect(kickBtn, &QPushButton::clicked, actionWrap, [this, slaveId, deviceName] {
+            const QString displayName = slaveDisplayName(slaveId, deviceName);
+            if (m_netServer && m_netServer->kickSlave(slaveId)) {
+                logOperation(QStringLiteral("踢出登记端"),
+                             QStringLiteral("%1 (%2)").arg(displayName, slaveId.left(8)));
+                showTempStatus(QStringLiteral("已踢出登记端「%1」").arg(displayName));
+            }
+        });
+        m_connectedSlavesTable->setCellWidget(row, 4, actionWrap);
+    }
 }
 
 void MainWindow::onSlaveConnected(const QString &id, const QString &name, const QString &peer)
 {
     refreshSlaveList();
     if (m_netServer) m_netServer->pushToSlave(id, paymentConfigMessage());
+    const QString display = slaveDisplayName(id, name);
     logOperation(QStringLiteral("登记端接入"),
-                  QStringLiteral("%1 (%2) @ %3").arg(name, id.left(8), peer));
-    showTempStatus(QStringLiteral("登记端「%1」已接入").arg(name));
+                  QStringLiteral("%1 (%2) @ %3").arg(display, id.left(8), peer));
+    showTempStatus(QStringLiteral("登记端「%1」已接入").arg(display));
 }
 
 void MainWindow::onSlaveDisconnected(const QString &id)
 {
     refreshSlaveList();
-    logOperation(QStringLiteral("登记端断开"), id.left(8));
+    logOperation(QStringLiteral("登记端断开"),
+                 QStringLiteral("%1 (%2)").arg(slaveDisplayName(id), id.left(8)));
 }
 
 // ========== 主机: 打印任务页 ==========
+
+QTableWidget *MainWindow::activeTaskListTable() const
+{
+    if (!m_taskListsTabs) return m_taskTable;
+    switch (m_taskListsTabs->currentIndex()) {
+    case 3: return m_pickupTable;
+    case 4: return m_completedTable;
+    case 0: return m_taskTable;
+    default: return nullptr;
+    }
+}
 
 // 打印任务页右侧胸卡预览: 当前选中任务 → 用胸卡制作同一版面(m_maker)生成预览
 void MainWindow::updateTaskPreview()
 {
     if (!m_taskPreviewLabel) return;
-    int r = m_taskTable->currentRow();
+    QTableWidget *tbl = activeTaskListTable();
+    const int r = tbl ? tbl->currentRow() : -1;
     if (r < 0) {
         m_taskPreviewLabel->setText(QStringLiteral("选中左侧任务行查看胸卡预览"));
         m_taskPreviewLabel->setPixmap(QPixmap());
         return;
     }
-    auto *nameItem = m_taskTable->item(r, 1);
+    auto *nameItem = tbl->item(r, 1);
     if (!nameItem) return;
     const TaskProto::PrintTask task = m_db.printTask(nameItem->data(Qt::UserRole).toString());
     Student s = task.studentId > 0 ? m_db.get(task.studentId) : Student{};
@@ -3001,27 +3207,47 @@ void MainWindow::updateTaskPreview()
 void MainWindow::refreshPrintTasks()
 {
     if (!m_taskTable) return;
-    QSet<QString> checkedTaskKeys;
-    for (int row = 0; row < m_taskTable->rowCount(); ++row) {
-        const auto *item = m_taskTable->item(row, 0);
-        if (item && item->checkState() == Qt::Checked)
-            checkedTaskKeys.insert(item->data(Qt::UserRole).toString());
-    }
-    QString activeTaskKey;
-    if (m_taskTable->currentRow() >= 0) {
-        const auto *item = m_taskTable->item(m_taskTable->currentRow(), 1);
-        if (item) activeTaskKey = item->data(Qt::UserRole).toString();
-    }
-    const bool sortingWasEnabled = m_taskTable->isSortingEnabled();
-    const int sortSection = m_taskTable->horizontalHeader()->sortIndicatorSection();
-    const Qt::SortOrder sortOrder = m_taskTable->horizontalHeader()->sortIndicatorOrder();
+    auto captureState = [](QTableWidget *tbl, QSet<QString> *checked, QString *active) {
+        if (!tbl) return;
+        for (int row = 0; row < tbl->rowCount(); ++row) {
+            const auto *item = tbl->item(row, 0);
+            if (item && item->checkState() == Qt::Checked)
+                checked->insert(item->data(Qt::UserRole).toString());
+        }
+        if (tbl->currentRow() >= 0) {
+            const auto *item = tbl->item(tbl->currentRow(), 1);
+            if (item) *active = item->data(Qt::UserRole).toString();
+        }
+    };
+    auto restoreActive = [](QTableWidget *tbl, const QString &activeKey, int count) {
+        if (!tbl) return;
+        int activeRow = -1;
+        if (!activeKey.isEmpty()) {
+            for (int row = 0; row < tbl->rowCount(); ++row) {
+                const auto *item = tbl->item(row, 1);
+                if (item && item->data(Qt::UserRole).toString() == activeKey) {
+                    activeRow = row;
+                    break;
+                }
+            }
+        }
+        if (activeRow >= 0) tbl->setCurrentCell(activeRow, 0);
+        else if (count > 0) tbl->setCurrentCell(0, 0);
+    };
+
+    QSet<QString> checkedTaskKeys, checkedPickupKeys, checkedCompletedKeys;
+    QString activeTaskKey, activePickupKey, activeCompletedKey;
+    captureState(m_taskTable, &checkedTaskKeys, &activeTaskKey);
+    captureState(m_pickupTable, &checkedPickupKeys, &activePickupKey);
+    captureState(m_completedTable, &checkedCompletedKeys, &activeCompletedKey);
+
     QString boarding;
     if (m_btnBoardingDay->isChecked()) boarding = QStringLiteral("走读");
     else if (m_btnBoardingBoard->isChecked()) boarding = QStringLiteral("住宿");
-    QString status = m_taskStatusCombo->currentData().toString();
+    const QString status = m_taskStatusCombo->currentData().toString();
     const QString reason = m_taskReasonCombo ? m_taskReasonCombo->currentData().toString()
                                               : QString();
-    QString kw = m_taskSearchEdit->text().trimmed();
+    const QString kw = m_taskSearchEdit->text().trimmed();
 
     const QVector<TaskProto::PrintTask> allTasks = m_db.printTasks();
     refreshPendingPayments();
@@ -3038,15 +3264,17 @@ void MainWindow::refreshPrintTasks()
     if (m_tabs && m_tabIndexTask >= 0)
         UiKit::setTabAlert(m_tabs->tabBar(), m_tabIndexTask, hasPendingTask, QStringLiteral("有待处理任务"));
     if (m_taskListsTabs)
-        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 1, hasPendingPayment, QStringLiteral("有待付款任务"));
+        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 1, hasPendingPayment, QString());
+
     QVector<TaskProto::PrintTask> tasks;
+    QVector<TaskProto::PrintTask> pickupTasks;
+    QVector<TaskProto::PrintTask> completedTasks;
     for (const TaskProto::PrintTask &task : allTasks) {
-        if (!status.isEmpty() && task.status != status) continue;
         if (task.status == QStringLiteral("待审核")
             || task.status == QStringLiteral("待付款")
             || task.status == QStringLiteral("已覆盖")) continue;
         if (!reason.isEmpty() && task.reason != reason) continue;
-        Student linked = task.studentId > 0 ? m_db.get(task.studentId) : Student{};
+        const Student linked = task.studentId > 0 ? m_db.get(task.studentId) : Student{};
         const QString liveName = linked.id > 0 ? linked.name : task.name;
         const QString liveClass = linked.id > 0 ? linked.className : task.className;
         const QString liveDepartment = linked.id > 0 ? linked.department : task.department;
@@ -3056,8 +3284,18 @@ void MainWindow::refreshPrintTasks()
             && !liveClass.contains(kw, Qt::CaseInsensitive)
             && !liveDepartment.contains(kw, Qt::CaseInsensitive)
             && !task.source.contains(kw, Qt::CaseInsensitive)) continue;
-        tasks.append(task);
+        if (task.status == QStringLiteral("已完成")) {
+            if (task.pickedUp) completedTasks.append(task);
+            else pickupTasks.append(task);
+        } else {
+            if (!status.isEmpty() && task.status != status) continue;
+            tasks.append(task);
+        }
     }
+
+    const bool sortingWasEnabled = m_taskTable->isSortingEnabled();
+    const int sortSection = m_taskTable->horizontalHeader()->sortIndicatorSection();
+    const Qt::SortOrder sortOrder = m_taskTable->horizontalHeader()->sortIndicatorOrder();
     m_taskTable->blockSignals(true);
     m_taskTable->setSortingEnabled(false);
     m_taskTable->setRowCount(tasks.size());
@@ -3072,22 +3310,70 @@ void MainWindow::refreshPrintTasks()
         if (sortSection >= 0) m_taskTable->sortItems(sortSection, sortOrder);
     }
     m_taskTable->blockSignals(false);
-    int activeRow = -1;
-    if (!activeTaskKey.isEmpty()) {
-        for (int row = 0; row < m_taskTable->rowCount(); ++row) {
-            const auto *item = m_taskTable->item(row, 1);
-            if (item && item->data(Qt::UserRole).toString() == activeTaskKey) {
-                activeRow = row;
-                break;
+    restoreActive(m_taskTable, activeTaskKey, tasks.size());
+
+    auto fillArchiveTable = [this, &restoreActive](QTableWidget *tbl,
+                                   const QVector<TaskProto::PrintTask> &rows,
+                                   const QSet<QString> &checkedKeys,
+                                   const QString &activeKey,
+                                   bool completedMode) {
+        if (!tbl) return;
+        const bool wasSorting = tbl->isSortingEnabled();
+        const int sCol = tbl->horizontalHeader()->sortIndicatorSection();
+        const Qt::SortOrder sOrd = tbl->horizontalHeader()->sortIndicatorOrder();
+        tbl->blockSignals(true);
+        tbl->setSortingEnabled(false);
+        tbl->setRowCount(rows.size());
+        const QColor rowColor = completedMode
+            ? QColor(42, 170, 96, 64)
+            : QColor(0, 122, 204, 48);
+        for (int i = 0; i < rows.size(); ++i) {
+            const auto &t = rows[i];
+            const Student linked = t.studentId > 0 ? m_db.get(t.studentId) : Student{};
+            const bool useLinked = linked.id > 0;
+            const QString name = useLinked ? linked.name : t.name;
+            const QString className = useLinked ? linked.className : t.className;
+            const QString department = useLinked ? linked.department : t.department;
+            const QString boardingText = useLinked ? linked.boarding : t.boarding;
+            const QString acc = TaskTableUtils::accessoriesText(t.accessories);
+            auto *cb = new QTableWidgetItem;
+            cb->setCheckState(checkedKeys.contains(t.taskKey) ? Qt::Checked : Qt::Unchecked);
+            cb->setFlags(cb->flags() | Qt::ItemIsUserCheckable);
+            cb->setData(Qt::UserRole, t.taskKey);
+            tbl->setItem(i, 0, cb);
+            const QStringList cols = completedMode
+                ? QStringList{name, className, department, boardingText, acc,
+                              t.reason, t.remark, t.source, t.finishedAt, t.pickedUpAt,
+                              QStringLiteral("已取走")}
+                : QStringList{name, className, department, boardingText, acc,
+                              t.reason, t.remark, t.source, t.finishedAt,
+                              QStringLiteral("待取走")};
+            for (int c = 0; c < cols.size(); ++c) {
+                auto *item = new QTableWidgetItem(cols[c]);
+                if (c == 0) item->setData(Qt::UserRole, t.taskKey);
+                tbl->setItem(i, c + 1, item);
+            }
+            for (int c = 0; c < tbl->columnCount(); ++c) {
+                if (auto *item = tbl->item(i, c))
+                    item->setBackground(rowColor);
             }
         }
-    }
-    if (activeRow >= 0) m_taskTable->setCurrentCell(activeRow, 0);
-    else if (!tasks.isEmpty()) m_taskTable->setCurrentCell(0, 0);
+        if (wasSorting) {
+            tbl->setSortingEnabled(true);
+            if (sCol >= 0) tbl->sortItems(sCol, sOrd);
+        }
+        tbl->blockSignals(false);
+        restoreActive(tbl, activeKey, rows.size());
+    };
+
+    fillArchiveTable(m_pickupTable, pickupTasks, checkedPickupKeys, activePickupKey, false);
+    fillArchiveTable(m_completedTable, completedTasks, checkedCompletedKeys, activeCompletedKey, true);
+
     if (m_tabs->currentIndex() == m_tabIndexTask)
         updateTabStatus();
     updateTaskPreview(); // 刷新表格后同步右侧预览
     refreshChangeRequests();
+    updateTaskTabToolTips();
 }
 
 void MainWindow::refreshChangeRequests()
@@ -3152,12 +3438,32 @@ void MainWindow::refreshChangeRequests()
     updatePendingChangeIndicators(allRequests.size());
 }
 
+void MainWindow::updateTaskTabToolTips()
+{
+    if (!m_taskListsTabs) return;
+    QTabBar *bar = m_taskListsTabs->tabBar();
+    if (!bar) return;
+    const int makeCount = m_taskTable ? m_taskTable->rowCount() : 0;
+    const int payCount = m_pendingPaymentTable ? m_pendingPaymentTable->rowCount() : 0;
+    const int changeShown = m_changeRequestTable ? m_changeRequestTable->rowCount() : 0;
+    const int changeTotal = qMax(changeShown, m_lastPendingChangeCount);
+    const int pickupCount = m_pickupTable ? m_pickupTable->rowCount() : 0;
+    const int doneCount = m_completedTable ? m_completedTable->rowCount() : 0;
+
+    bar->setTabToolTip(0, QStringLiteral("待制作：%1 条").arg(makeCount));
+    bar->setTabToolTip(1, QStringLiteral("待付款：%1 条").arg(payCount));
+    bar->setTabToolTip(2, changeTotal > changeShown
+        ? QStringLiteral("待审核：%1 条（共 %2 条）").arg(changeShown).arg(changeTotal)
+        : QStringLiteral("待审核：%1 条").arg(changeShown));
+    bar->setTabToolTip(3, QStringLiteral("待取走：%1 条").arg(pickupCount));
+    bar->setTabToolTip(4, QStringLiteral("已完成：%1 条").arg(doneCount));
+}
+
 void MainWindow::updatePendingChangeIndicators(int count)
 {
     count = qMax(0, count);
     if (m_taskListsTabs) {
-        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 2, count > 0,
-                           QStringLiteral("有 %1 条变更待审核").arg(count));
+        UiKit::setTabAlert(m_taskListsTabs->tabBar(), 2, count > 0, QString());
     }
 
     if (m_baseApplicationIcon.isNull()) {
@@ -3204,6 +3510,7 @@ void MainWindow::updatePendingChangeIndicators(int count)
         QApplication::alert(this, 5000);
         m_lastNotifiedPendingChangeCount = count;
     }
+    updateTaskTabToolTips();
 }
 
 void MainWindow::onApproveChangeRequest()
@@ -3390,7 +3697,7 @@ void MainWindow::onPrintSelectedTasks()
                      QStringLiteral("%1 张 (打印机:%2 份数:%3) 人员明细=%4 任务明细=%5")
                          .arg(printable.size()).arg(dlg.printerName()).arg(dlg.copies())
                          .arg(studentPrintDetails(printableStudents), taskPrintDetails(printable)));
-        showTempStatus(QStringLiteral("%1 个任务已完成，已同步登记端").arg(printable.size()));
+        showTempStatus(QStringLiteral("%1 个任务已制作完成，已移至「待取走」并同步登记端").arg(printable.size()));
     } else {
         logOperation(QStringLiteral("打印出错-保持待打印"),
                      QStringLiteral("%1 个任务可重新打印 人员明细=%2 任务明细=%3")
@@ -3409,11 +3716,125 @@ void MainWindow::onMarkTasksFinished()
         return;
     }
     if (QMessageBox::question(this, QStringLiteral("确认"),
-                              QStringLiteral("将 %1 个任务标记为“已完成”并同步登记端？").arg(tasks.size()))
+                              QStringLiteral("将 %1 个任务标记为制作完成，移入“待取走”并同步登记端？").arg(tasks.size()))
         != QMessageBox::Yes)
         return;
     markTasksFinished(tasks, true);
-    logOperation(QStringLiteral("手动标记已完成"), QStringLiteral("%1 个任务").arg(tasks.size()));
+    logOperation(QStringLiteral("手动标记制作完成"), QStringLiteral("%1 个任务").arg(tasks.size()));
+}
+
+QVector<TaskProto::PrintTask> MainWindow::selectedOrCheckedTasks(QTableWidget *table) const
+{
+    QVector<TaskProto::PrintTask> out;
+    if (!table) return out;
+    for (int r = 0; r < table->rowCount(); ++r) {
+        auto *it = table->item(r, 0);
+        if (!it || it->checkState() != Qt::Checked) continue;
+        TaskProto::PrintTask t = m_db.printTask(it->data(Qt::UserRole).toString());
+        if (!t.taskKey.isEmpty()) out.append(t);
+    }
+    if (out.isEmpty() && table->selectionModel()) {
+        for (const QModelIndex &idx : table->selectionModel()->selectedRows()) {
+            auto *it = table->item(idx.row(), 0);
+            if (!it) continue;
+            TaskProto::PrintTask t = m_db.printTask(it->data(Qt::UserRole).toString());
+            if (!t.taskKey.isEmpty()) out.append(t);
+        }
+    }
+    return out;
+}
+
+void MainWindow::onMarkTasksPickedUp()
+{
+    const auto tasks = selectedOrCheckedTasks(m_pickupTable);
+    if (tasks.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"),
+                                 QStringLiteral("请先勾选或选中待取走的胸卡任务"));
+        return;
+    }
+    setTasksPickedUp(tasks, true, true);
+}
+
+void MainWindow::onUnmarkTasksPickedUp()
+{
+    const auto tasks = selectedOrCheckedTasks(m_completedTable);
+    if (tasks.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"),
+                                 QStringLiteral("请先勾选或选中要退回待取走的任务"));
+        return;
+    }
+    setTasksPickedUp(tasks, false, true);
+}
+
+void MainWindow::onRevertTasksToPending()
+{
+    const auto tasks = selectedOrCheckedTasks(m_pickupTable);
+    if (tasks.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"),
+                                 QStringLiteral("请先勾选或选中要退回待制作的任务"));
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("退回待制作"),
+                              QStringLiteral("确认将 %1 个胸卡任务退回“待制作”？").arg(tasks.size()))
+        != QMessageBox::Yes)
+        return;
+    revertTasksToPending(tasks, true);
+}
+
+void MainWindow::setTasksPickedUp(const QVector<TaskProto::PrintTask> &tasks,
+                                  bool pickedUp, bool pushSlave)
+{
+    if (tasks.isEmpty()) return;
+    const QString now = pickedUp ? TaskProto::nowString() : QString();
+    QVector<TaskProto::PrintTask> after;
+    for (const auto &t : tasks) {
+        if (!m_db.updatePrintTaskPickup(t.taskKey, pickedUp, now)) continue;
+        if (pushSlave && !t.slaveId.isEmpty() && m_netServer) {
+            m_netServer->pushToSlave(
+                t.slaveId,
+                TaskProto::makeTaskStatus(t.taskKey, QStringLiteral("已完成"),
+                                          t.finishedAt, pickedUp, now));
+        }
+        const TaskProto::PrintTask stored = m_db.printTask(t.taskKey);
+        if (!stored.taskKey.isEmpty()) after.append(stored);
+    }
+    if (!after.isEmpty()) {
+        recordTaskUndo(pickedUp ? QStringLiteral("标记胸卡已取走")
+                                : QStringLiteral("退回待取走"),
+                       tasks, after);
+        logOperation(pickedUp ? QStringLiteral("标记胸卡已取走")
+                              : QStringLiteral("退回待取走"),
+                     QStringLiteral("%1 个任务").arg(after.size()));
+        showTempStatus(pickedUp
+                           ? QStringLiteral("已将 %1 个胸卡标记为“已取走”，已归档至「已完成」").arg(after.size())
+                           : QStringLiteral("已将 %1 个胸卡退回「待取走」").arg(after.size()));
+    }
+    refreshPrintTasks();
+}
+
+void MainWindow::revertTasksToPending(const QVector<TaskProto::PrintTask> &tasks, bool pushSlave)
+{
+    if (tasks.isEmpty()) return;
+    QVector<TaskProto::PrintTask> after;
+    for (const auto &t : tasks) {
+        if (!m_db.updatePrintTaskStatus(t.taskKey, QStringLiteral("待打印"), QString()))
+            continue;
+        m_db.updatePrintTaskPickup(t.taskKey, false, QString());
+        if (pushSlave && !t.slaveId.isEmpty() && m_netServer) {
+            m_netServer->pushToSlave(
+                t.slaveId,
+                TaskProto::makeTaskStatus(t.taskKey, QStringLiteral("待打印"),
+                                          QString(), false, QString()));
+        }
+        const TaskProto::PrintTask stored = m_db.printTask(t.taskKey);
+        if (!stored.taskKey.isEmpty()) after.append(stored);
+    }
+    if (!after.isEmpty()) {
+        recordTaskUndo(QStringLiteral("退回待制作"), tasks, after);
+        logOperation(QStringLiteral("退回待制作"), QStringLiteral("%1 个任务").arg(after.size()));
+        showTempStatus(QStringLiteral("已将 %1 个任务退回「待制作」").arg(after.size()));
+    }
+    refreshPrintTasks();
 }
 
 void MainWindow::locateProofImage(const QString &path)
@@ -3445,6 +3866,44 @@ void MainWindow::onTaskTableContextMenu(const QPoint &pos)
     locate->setEnabled(!task.proofPath.isEmpty() && QFileInfo::exists(task.proofPath));
     QAction *chosen = menu.exec(m_taskTable->viewport()->mapToGlobal(pos));
     if (chosen == edit) editPrintTaskStudent(taskKey);
+    else if (chosen == locate) locateProofImage(task.proofPath);
+}
+
+void MainWindow::onPickupTableContextMenu(const QPoint &pos)
+{
+    const int row = m_pickupTable ? m_pickupTable->rowAt(pos.y()) : -1;
+    if (row < 0) return;
+    const auto *nameItem = m_pickupTable->item(row, 1);
+    if (!nameItem) return;
+    const TaskProto::PrintTask task = m_db.printTask(nameItem->data(Qt::UserRole).toString());
+    if (task.taskKey.isEmpty()) return;
+    QMenu menu(this);
+    QAction *picked = menu.addAction(QStringLiteral("标记已取走"));
+    QAction *revert = menu.addAction(QStringLiteral("退回待制作"));
+    menu.addSeparator();
+    QAction *locate = menu.addAction(QStringLiteral("定位到证明图片"));
+    locate->setEnabled(!task.proofPath.isEmpty() && QFileInfo::exists(task.proofPath));
+    QAction *chosen = menu.exec(m_pickupTable->viewport()->mapToGlobal(pos));
+    if (chosen == picked) setTasksPickedUp({task}, true, true);
+    else if (chosen == revert) revertTasksToPending({task}, true);
+    else if (chosen == locate) locateProofImage(task.proofPath);
+}
+
+void MainWindow::onCompletedTableContextMenu(const QPoint &pos)
+{
+    const int row = m_completedTable ? m_completedTable->rowAt(pos.y()) : -1;
+    if (row < 0) return;
+    const auto *nameItem = m_completedTable->item(row, 1);
+    if (!nameItem) return;
+    const TaskProto::PrintTask task = m_db.printTask(nameItem->data(Qt::UserRole).toString());
+    if (task.taskKey.isEmpty()) return;
+    QMenu menu(this);
+    QAction *unpick = menu.addAction(QStringLiteral("退回待取走"));
+    menu.addSeparator();
+    QAction *locate = menu.addAction(QStringLiteral("定位到证明图片"));
+    locate->setEnabled(!task.proofPath.isEmpty() && QFileInfo::exists(task.proofPath));
+    QAction *chosen = menu.exec(m_completedTable->viewport()->mapToGlobal(pos));
+    if (chosen == unpick) setTasksPickedUp({task}, false, true);
     else if (chosen == locate) locateProofImage(task.proofPath);
 }
 
@@ -3549,7 +4008,8 @@ void MainWindow::deleteManagedProofImage(const QString &path)
 
 void MainWindow::onDeleteTasks()
 {
-    auto tasks = checkedPrintTasks(false);
+    QTableWidget *tbl = activeTaskListTable();
+    auto tasks = (tbl == m_taskTable) ? checkedPrintTasks(false) : selectedOrCheckedTasks(tbl);
     if (tasks.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先勾选任务"));
         return;
@@ -3575,10 +4035,11 @@ void MainWindow::markTasksFinished(const QVector<TaskProto::PrintTask> &tasks, b
     QString now = TaskProto::nowString();
     for (const auto &t : tasks) {
         m_db.updatePrintTaskStatus(t.taskKey, QStringLiteral("已完成"), now);
+        m_db.updatePrintTaskPickup(t.taskKey, false, QString());
         if (pushSlave && !t.slaveId.isEmpty() && m_netServer) {
             // 从机离线也没关系: 上线 sync_request 会拿到权威状态
             m_netServer->pushToSlave(t.slaveId,
-                                     TaskProto::makeTaskStatus(t.taskKey, QStringLiteral("已完成"), now));
+                                     TaskProto::makeTaskStatus(t.taskKey, QStringLiteral("已完成"), now, false, QString()));
         }
     }
     QVector<TaskProto::PrintTask> completed;
@@ -3587,7 +4048,7 @@ void MainWindow::markTasksFinished(const QVector<TaskProto::PrintTask> &tasks, b
         if (!stored.taskKey.isEmpty()) completed.append(stored);
     }
     if (!completed.isEmpty())
-        recordTaskUndo(QStringLiteral("标记任务已完成"), tasks, completed);
+        recordTaskUndo(QStringLiteral("标记任务制作完成"), tasks, completed);
     refreshPrintTasks();
 }
 
@@ -3657,7 +4118,9 @@ void MainWindow::handleMasterSubmit(const QString &slaveId, const QJsonObject &m
     }
     t.status = QStringLiteral("待打印");
     t.slaveId = slaveId;
-    if (t.source.isEmpty() && m_netServer) t.source = m_netServer->slaveName(slaveId);
+    const QString alias = m_slaveAliases.value(slaveId).trimmed();
+    if (!alias.isEmpty()) t.source = alias;
+    else if (t.source.isEmpty() && m_netServer) t.source = m_netServer->slaveName(slaveId);
     if (t.source.isEmpty()) t.source = slaveId;
     if (t.submittedAt.isEmpty()) t.submittedAt = TaskProto::nowString();
 
@@ -3794,6 +4257,8 @@ void MainWindow::handleMasterSync(const QString &slaveId, const QJsonObject &msg
             u.insert(QStringLiteral("status"), t.status);
             u.insert(QStringLiteral("finished_at"), t.finishedAt);
             u.insert(QStringLiteral("paid"), t.paid);
+            u.insert(QStringLiteral("picked_up"), t.pickedUp);
+            u.insert(QStringLiteral("picked_up_at"), t.pickedUpAt);
         }
         updates.append(u);
     }
@@ -5041,6 +5506,8 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
                 }
             } else if (st == QStringLiteral("已完成")) {
                 m_db.updatePrintTaskStatus(key, st, o.value(QStringLiteral("finished_at")).toString());
+                m_db.updatePrintTaskPickup(key, o.value(QStringLiteral("picked_up")).toBool(false),
+                                           o.value(QStringLiteral("picked_up_at")).toString());
                 changed = true;
             } else if (st == QStringLiteral("待打印")) {
                 // 主机已在排队: 本地未发送的记录改为"已提交"
@@ -5120,12 +5587,18 @@ void MainWindow::onSlaveMessage(const QJsonObject &msg)
                 }
             }
             m_db.updatePrintTaskStatus(key, st, msg.value(QStringLiteral("finished_at")).toString());
+            const bool pickedUp = (st == QStringLiteral("已完成")) && msg.value(QStringLiteral("picked_up")).toBool(false);
+            m_db.updatePrintTaskPickup(key, pickedUp,
+                                       pickedUp ? msg.value(QStringLiteral("picked_up_at")).toString() : QString());
         }
         refreshRegRecords();
         TaskProto::PrintTask lt = m_db.printTask(key);
+        const bool pickedUpNow = (st == QStringLiteral("已完成")) && lt.pickedUp;
         logOperation(QStringLiteral("管理端状态推送"),
-                     QStringLiteral("%1 → %2").arg(lt.name, st));
-        if (st == QStringLiteral("已完成"))
+                     QStringLiteral("%1 → %2").arg(lt.name, pickedUpNow ? QStringLiteral("已取走") : st));
+        if (pickedUpNow)
+            showTempStatus(QStringLiteral("「%1」已取走").arg(lt.name));
+        else if (st == QStringLiteral("已完成"))
             showTempStatus(QStringLiteral("「%1」已打印完成").arg(lt.name));
         break;
     }

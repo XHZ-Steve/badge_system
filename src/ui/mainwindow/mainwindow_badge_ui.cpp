@@ -200,7 +200,7 @@ void MainWindow::buildBadgePage()
         root->setSpacing(6);
         auto *pageSplit = new QSplitter(Qt::Horizontal);
         pageSplit->setChildrenCollapsible(false);
-        pageSplit->setHandleWidth(4);
+        pageSplit->setHandleWidth(5);
 
         // --- 左侧: 筛选选择器 + 列表 ---
         auto *leftBox = new QWidget;
@@ -465,9 +465,10 @@ void MainWindow::buildBadgePage()
 
         // 预览（独占右侧全部高度）
         m_badgePreview = new BadgeTransformPreview;
+        m_badgePreview->setObjectName(QStringLiteral("badgeCanvasPreview"));
+        m_badgePreview->setAttribute(Qt::WA_StyledBackground, true);
         m_badgePreview->setAlignment(Qt::AlignCenter);
         m_badgePreview->setMinimumSize(320, 320);
-        UiKit::setRole(m_badgePreview, QStringLiteral("canvas"));
         m_badgePreview->setText(QStringLiteral("选择或勾选学生后自动显示胸卡预览"));
         m_badgePreview->setToolTip(QStringLiteral("拖动元素调整位置，拖动控制点缩放。按住 Shift 对齐。"));
         m_badgePreview->setElementCallback([this, original = BadgeLayout{}, dragging = false]
@@ -527,6 +528,12 @@ void MainWindow::buildBadgePage()
             if (!m_previewTimer.isActive()) m_previewTimer.start();
         });
         auto *scroll = new QScrollArea;
+        scroll->setObjectName(QStringLiteral("badgePreviewScroll"));
+        scroll->setFrameShape(QFrame::NoFrame);
+        if (scroll->viewport()) {
+            scroll->viewport()->setObjectName(QStringLiteral("badgePreviewViewport"));
+            scroll->viewport()->setAutoFillBackground(true);
+        }
         scroll->setWidget(m_badgePreview);
         scroll->setWidgetResizable(false);
         scroll->setAlignment(Qt::AlignCenter);
@@ -638,6 +645,7 @@ void MainWindow::buildBadgePage()
         pageSplit->setSizes({610, 610});
         root->addWidget(pageSplit);
 
+        w->setProperty("customEnterAnimation", true);
         m_tabs->addTab(w, QStringLiteral("胸卡制作"));
 
         // connect (筛选下拉用 activated, 输入过滤过程不误刷新)

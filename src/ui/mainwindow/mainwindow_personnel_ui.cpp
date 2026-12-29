@@ -39,6 +39,7 @@ void MainWindow::buildPersonnelPage()
         m_genderCombo->addItem(QStringLiteral("全部"), QString());
         m_genderCombo->addItem(QStringLiteral("男"), QStringLiteral("男"));
         m_genderCombo->addItem(QStringLiteral("女"), QStringLiteral("女"));
+        m_genderCombo->addItem(QStringLiteral("未填写"), QStringLiteral("__EMPTY__"));
         top->addWidget(m_genderCombo);
 
         top->addWidget(new QLabel(QStringLiteral("走读/住宿:")));
@@ -107,6 +108,7 @@ void MainWindow::buildPersonnelPage()
         m_table->sortItems(1, Qt::AscendingOrder);
         m_table->horizontalHeaderItem(7)->setToolTip(
             QStringLiteral("悬停预览；Ctrl+滚轮调整大小；Ctrl+单击在资源管理器中定位"));
+        m_table->setProperty("uikitPhotoHoverColumn", 7);
         m_table->installEventFilter(this);
         m_photoHoverHintTimer.setSingleShot(true);
         connect(&m_photoHoverHintTimer, &QTimer::timeout, this, [this] {

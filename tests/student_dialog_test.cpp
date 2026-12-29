@@ -108,6 +108,19 @@ int main(int argc, char **argv)
     const Student cancelled = studentDialog(&parent, db, &edited);
     if (!require(handled && cancelled.id == -1 && db.count() == 1
                      && db.get(source.id).name == edited.name, "cancel leaves stored student unchanged")) return 1;
+
+    Student emptyGenderStudent = edited;
+    emptyGenderStudent.gender.clear();
+    handled = false;
+    QTimer::singleShot(0, &parent, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        auto *ok = dialog ? button(dialog, QStringLiteral("确定")) : nullptr;
+        if (ok) { handled = true; ok->click(); }
+    });
+    const Student keptEmptyGender = studentDialog(&parent, db, &emptyGenderStudent);
+    if (!require(handled && keptEmptyGender.gender.isEmpty(),
+                 "edit dialog preserves empty gender on accept")) return 1;
+
     db.close();
     std::cout << "Student dialog checks passed\n";
     return 0;

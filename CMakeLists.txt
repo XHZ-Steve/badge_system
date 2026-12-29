@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Sql Widgets Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets HttpServer)
+find_package(Qt6 REQUIRED COMPONENTS Sql Widgets Gui PrintSupport Concurrent Network Multimedia MultimediaWidgets)
 find_package(ZLIB REQUIRED)
 
 # Keep the Windows resource compiler in the same MinGW toolchain as C++.
@@ -38,6 +38,8 @@ add_executable(BadgeSystem WIN32
     src/network/taskproto.cpp
     src/core/dbmanager.h
     src/core/dbmanager.cpp
+    src/core/backupmanager.h
+    src/core/backupmanager.cpp
     src/core/student.h
     src/core/personhistory.h
     src/core/xlsxreader.h
@@ -50,6 +52,8 @@ add_executable(BadgeSystem WIN32
     src/core/rosterimporter.cpp
     src/core/rosterstaging.h
     src/core/rosterstaging.cpp
+    src/core/tableimport.h
+    src/core/tableimport.cpp
     src/core/badgemaker.h
     src/core/badgemaker.cpp
     src/network/netserver.h
@@ -89,7 +93,7 @@ add_executable(BadgeSystem WIN32
     src/ui/mainwindow/mainwindow_badge_ui.cpp
     src/ui/mainwindow/mainwindow_media.cpp
     src/ui/mainwindow/mainwindow_face.cpp
-    src/ui/mainwindow/mainwindow_web_registration.cpp
+    src/ui/mainwindow/mainwindow_mobile_registration.cpp
     src/ui/dialogs/studentdialog.h
     src/ui/dialogs/studentdialog.cpp
     src/core/studentimport.h
@@ -106,16 +110,10 @@ add_executable(BadgeSystem WIN32
     src/ui/widgets/combofilter.cpp
     src/ui/dialogs/printpreviewdialog.h
     src/ui/dialogs/printpreviewdialog.cpp
-    src/network/registrationqr.h
-    src/network/registrationqr.cpp
-    src/network/registrationqrlink.h
-    src/network/registrationqrlink.cpp
-    src/ui/dialogs/registrationqrprintdialog.h
-    src/ui/dialogs/registrationqrprintdialog.cpp
-    third_party/qrcodegen/qrcodegen.hpp
-    third_party/qrcodegen/qrcodegen.cpp
     src/ui/dialogs/roledialog.h
     src/ui/dialogs/roledialog.cpp
+    src/ui/dialogs/aboutdialog.h
+    src/ui/dialogs/aboutdialog.cpp
     src/network/networkaddresses.h
     src/network/networkaddresses.cpp
     resources/resources.qrc
@@ -130,20 +128,17 @@ endif()
 
 set_property(TARGET BadgeSystem APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/face_lookup.py"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-face-registration.ps1"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-web-camera.ps1")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-face-registration.ps1")
 add_custom_command(TARGET BadgeSystem POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BadgeSystem>/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/face_lookup.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-face-registration.ps1"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup-web-camera.ps1"
         "$<TARGET_FILE_DIR:BadgeSystem>/tools/"
     VERBATIM)
 
 target_link_libraries(BadgeSystem PRIVATE
     Qt6::Widgets
-    Qt6::HttpServer
     Qt6::Sql
     Qt6::Gui
     Qt6::PrintSupport
@@ -170,6 +165,8 @@ if(BUILD_TESTING)
         src/network/taskproto.cpp
         src/core/dbmanager.h
         src/core/dbmanager.cpp
+        src/core/backupmanager.h
+        src/core/backupmanager.cpp
         src/core/accesscontrolimport.h
         src/core/accesscontrolimport.cpp
         src/core/photoimporter.h
@@ -180,6 +177,10 @@ if(BUILD_TESTING)
         src/core/rosterimporter.cpp
         src/core/rosterstaging.h
         src/core/rosterstaging.cpp
+        src/core/studentimport.h
+        src/core/studentimport.cpp
+        src/core/tableimport.h
+        src/core/tableimport.cpp
         src/core/xlsxreader.h
         src/core/xlsxreader.cpp
     )

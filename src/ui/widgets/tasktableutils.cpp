@@ -23,11 +23,13 @@ void fillRow(QTableWidget *table, int row, const TaskProto::PrintTask &task,
     const QString accessories = accessoriesText(task.accessories);
     const QString paid = task.paid ? QStringLiteral("是") : QStringLiteral("否");
     const QString proof = task.proofPath.isEmpty() ? QString() : QFileInfo(task.proofPath).fileName();
+    const QString statusText = (!management && task.status == QStringLiteral("已完成") && task.pickedUp)
+        ? QStringLiteral("已取走") : task.status;
     const QStringList columns = management
         ? QStringList{name, className, department, boarding, accessories, paid, task.remark,
                       task.reason, proof, task.source, task.status, task.submittedAt}
         : QStringList{name, department, className, boarding, accessories, task.reason,
-                      proof, task.status, paid, task.submittedAt, task.remark};
+                      proof, statusText, paid, task.submittedAt, task.remark};
     auto *checkbox = new QTableWidgetItem;
     checkbox->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
     checkbox->setFlags(checkbox->flags() | Qt::ItemIsUserCheckable);

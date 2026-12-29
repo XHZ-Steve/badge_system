@@ -55,6 +55,8 @@ public:
     bool applyReconciliation(const RosterReconciliation &result, const QString &sourceFile);
     // 照片匹配等场景按暂存 ID 更新补全信息。
     bool updateStudents(const QMap<int, Student> &students, const QString &sourceFile);
+    // 仅为暂存人员（含已进入“待分发”的人员）补充空照片路径，不改动身份/性别/住宿字段。
+    bool updatePhotoOnly(const QMap<int, QString> &photoPaths, const QString &sourceFile);
     bool removeIds(const QVector<int> &ids);
     bool removeMatching(const QVector<Student> &formalStudents);
     QString lastError() const { return m_lastError; }

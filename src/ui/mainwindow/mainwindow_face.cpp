@@ -122,12 +122,17 @@ protected:
         if (frame.isNull()) return;
         const QSize size = frame.size().scaled(this->size(), Qt::KeepAspectRatio);
         const QRect area(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+        painter.save();
+        painter.translate(area.left() + area.right() + 1, 0);
+        painter.scale(-1.0, 1.0);
         painter.drawImage(area, frame);
+        painter.restore();
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setClipRect(area);
         painter.setPen(QPen(matched ? QColor("#48df9a") : QColor("#62bfff"), 3));
         if (boxes.size() == 1) {
-            painter.drawRoundedRect(QRectF(area.x() + area.width() * shownBox.x(),
+            const qreal mx = 1.0 - shownBox.x() - shownBox.width();
+            painter.drawRoundedRect(QRectF(area.x() + area.width() * mx,
                                            area.y() + area.height() * shownBox.y(),
                                            area.width() * shownBox.width(),
                                            area.height() * shownBox.height()), 6, 6);
@@ -136,9 +141,11 @@ protected:
         for (const auto &value : boxes) {
             const auto box = value.toArray();
             if (box.size() != 4) continue;
-            painter.drawRoundedRect(QRectF(area.x() + area.width() * box[0].toDouble(),
+            const qreal bw = box[2].toDouble();
+            const qreal mx = 1.0 - box[0].toDouble() - bw;
+            painter.drawRoundedRect(QRectF(area.x() + area.width() * mx,
                                            area.y() + area.height() * box[1].toDouble(),
-                                           area.width() * box[2].toDouble(),
+                                           area.width() * bw,
                                            area.height() * box[3].toDouble()), 6, 6);
         }
     }
@@ -232,6 +239,7 @@ void MainWindow::registerByFace()
     m_regMatches = {student};
     populateRegSuggestionList();
     onRegStudentPicked(0);
+    showTempStatus(QStringLiteral("已通过人脸识别自动填入：%1").arg(student.name));
 }
 
 void MainWindow::handleRemoteFaceMatch(const QString &slaveId, const QJsonObject &message)
@@ -443,6 +451,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     bool waitingForStill = false;
     bool stillInFlight = false;
     bool holdStillResult = false;
+    bool autoAcceptScheduled = false;
     QString remoteRequest;
     QTimer remoteTimeout;
     remoteTimeout.setSingleShot(true);
@@ -453,6 +462,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
     auto clearMatch = [&] {
         student = {};
         streak = 0;
+        autoAcceptScheduled = false;
         preview->setBoxes({});
         preview->matched = false;
         preview->update();
@@ -465,6 +475,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         waitingForStill = false;
         captureRequest = -1;
         holdStillResult = false;
+        autoAcceptScheduled = false;
         stillImage = {};
         capturedStill = {};
         preview->frame = {};
@@ -590,6 +601,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         inFlight = false;
         const bool fromStill = std::exchange(stillInFlight, false);
         updateStillButton();
+        if (autoAcceptScheduled) return;
         if (std::exchange(discardFrame, false)) {
             if (waitingForStill) sendStill();
             else stillImage = {};
@@ -603,10 +615,23 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         preview->setBoxes(boxes, sameTrack);
         const auto match = reply.value(QStringLiteral("student")).toObject();
         const int id = match.value(QStringLiteral("id")).toInt();
+        const auto scheduleAutoAccept = [&] {
+            if (printedPhoto || autoAcceptScheduled || student.id <= 0 || student.name.isEmpty())
+                return;
+            autoAcceptScheduled = true;
+            expiry.start(2500);
+            lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
+            showStatus(QStringLiteral("已识别：%1，正在自动填入…").arg(lastIdentity));
+            QTimer::singleShot(320, &dialog, [&] {
+                if (dialog.isVisible() && autoAcceptScheduled && preview->matched && student.id > 0)
+                    dialog.accept();
+            });
+        };
         if (id <= 0 && sameTrack && student.id > 0 && !student.name.isEmpty()
             && (!printedPhoto || preview->matched)) {
             preview->matched = true;
             use->setEnabled(true);
+            scheduleAutoAccept();
             return;
         }
         streak = id > 0 ? (fromStill ? 2 : sameTrack && student.id == id ? qMin(2, streak + 1) : 1) : 0;
@@ -624,6 +649,10 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         }
         preview->update();
         use->setEnabled(preview->matched);
+        if (!printedPhoto && preview->matched && student.id > 0) {
+            scheduleAutoAccept();
+            return;
+        }
         if (preview->matched || (!printedPhoto && id > 0 && lastIdentity.isEmpty())) {
             lastIdentity = QStringLiteral("%1 · %2 · %3").arg(student.name, student.department, student.className);
             showStatus(lastIdentity);
@@ -650,7 +679,7 @@ Student MainWindow::recognizeCameraPhoto(const QString &database, bool printedPh
         preview->frame = image;
         preview->update();
         if (printedPhoto) updateStillButton();
-        if (!ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (remote ? 500 : printedPhoto ? 220 : 100))) return;
+        if (autoAcceptScheduled || !ready || waitingForStill || inFlight || (submitted.isValid() && submitted.elapsed() < (remote ? 500 : printedPhoto ? 220 : 100))) return;
         sendImage(image);
     });
     if (remote) {

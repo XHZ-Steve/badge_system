@@ -269,6 +269,51 @@ int main(int argc, char **argv)
         server.stop();
     }
 
+    // 7. Connected slave metadata listing and one-click kick without reconnect
+    {
+        NetServer server;
+        server.setRequireClientConfirmation(false);
+        if (!server.start(kTcpPort, 0))
+            return fail(QStringLiteral("NetServer kick test failed to start"));
+
+        QString disconnectedId;
+        QObject::connect(&server, &NetServer::slaveDisconnected, &server,
+                         [&](const QString &id) { disconnectedId = id; });
+
+        NetClient client;
+        bool kicked = false;
+        QString kickReason;
+        QObject::connect(&client, &NetClient::confirmationRejected, &client,
+                         [&](const QString &reason) {
+                             kicked = true;
+                             kickReason = reason;
+                         });
+        client.setServer(QStringLiteral("127.0.0.1"), kTcpPort);
+        client.setIdentity(QStringLiteral("s-kick"), QStringLiteral("KickTarget"));
+        client.connectToServer();
+
+        if (!waitUntil([&] { return client.isReady() && server.connectedSlaves().size() == 1; }, 3000))
+            return fail(QStringLiteral("Kick test client did not connect"));
+
+        const auto list = server.connectedSlaves();
+        if (list.first().slaveId != QStringLiteral("s-kick")
+            || list.first().slaveName != QStringLiteral("KickTarget")
+            || list.first().connectedAt.isEmpty())
+            return fail(QStringLiteral("Connected slave metadata mismatch"));
+
+        if (!server.kickSlave(QStringLiteral("s-kick"), QStringLiteral("已移出")))
+            return fail(QStringLiteral("kickSlave returned false"));
+        if (disconnectedId != QStringLiteral("s-kick") || !server.connectedSlaves().isEmpty())
+            return fail(QStringLiteral("Server did not detach kicked slave immediately"));
+        if (!waitUntil([&] { return kicked && !client.isReady(); }, 3000))
+            return fail(QStringLiteral("Kicked client did not receive kick notification"));
+        if (kickReason != QStringLiteral("已移出"))
+            return fail(QStringLiteral("Kick reason mismatch: %1").arg(kickReason));
+        if (client.isReconnectScheduled())
+            return fail(QStringLiteral("Kicked client should not schedule reconnect"));
+        server.stop();
+    }
+
     QTextStream(stdout) << "PASS: LAN discovery and dual-code confirmation tests passed" << Qt::endl;
     return 0;
 }

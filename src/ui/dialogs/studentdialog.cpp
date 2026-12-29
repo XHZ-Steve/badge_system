@@ -71,8 +71,13 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
 
     auto *eName = new QLineEdit(s.name);
     auto *eGender = new QComboBox;
-    eGender->addItem(QStringLiteral("男")); eGender->addItem(QStringLiteral("女"));
-    if (s.gender == QStringLiteral("女")) eGender->setCurrentIndex(1);
+    eGender->addItem(QStringLiteral("未填写"), QString());
+    eGender->addItem(QStringLiteral("男"), QStringLiteral("男"));
+    eGender->addItem(QStringLiteral("女"), QStringLiteral("女"));
+    if (s.gender == QStringLiteral("男")) eGender->setCurrentIndex(1);
+    else if (s.gender == QStringLiteral("女")) eGender->setCurrentIndex(2);
+    else if (!src) eGender->setCurrentIndex(1);
+    else eGender->setCurrentIndex(0);
     auto *eBoarding = new QComboBox;
     eBoarding->addItem(QStringLiteral("走读")); eBoarding->addItem(QStringLiteral("住宿"));
     if (s.boarding == QStringLiteral("住宿")) eBoarding->setCurrentIndex(1);
@@ -212,7 +217,7 @@ Student studentDialog(QWidget *parent, DbManager &db, const Student *src,
             if (q.exec() && q.next()) out.department = q.value(0).toString();
         }
         out.name = eName->text().trimmed();
-        out.gender = eGender->currentText();
+        out.gender = eGender->currentData().toString();
         out.boarding = eBoarding->currentText();
         out.photoPath = ePhoto->text().trimmed();
         // 额外字段: 非空值才保存

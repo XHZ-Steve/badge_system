@@ -10,6 +10,7 @@
 #include <QNetworkProxy>
 #include <QRandomGenerator>
 #include <QUuid>
+#include <algorithm>
 
 namespace {
 constexpr auto kMasterDiscoverProbe = "BADGE_MASTER_DISCOVER_V1";
@@ -101,6 +102,7 @@ void NetServer::stop()
     m_ids.clear();
     m_names.clear();
     m_connectedAt.clear();
+    m_connectedAtStr.clear();
     m_lastSeen.clear();
     m_byId.clear();
 }
@@ -184,6 +186,59 @@ QStringList NetServer::connectedSlaveNames() const
         if (!m_ids.value(it.key()).isEmpty())
             out << it.value();
     return out;
+}
+
+QVector<NetServer::ConnectedSlave> NetServer::connectedSlaves() const
+{
+    QVector<ConnectedSlave> out;
+    for (auto it = m_byId.constBegin(); it != m_byId.constEnd(); ++it) {
+        QTcpSocket *s = it.value();
+        if (!s || it.key().isEmpty()) continue;
+        ConnectedSlave info;
+        info.slaveId = it.key();
+        info.slaveName = m_names.value(s);
+        info.peer = s->peerAddress().toString();
+        info.connectedAt = m_connectedAtStr.value(s);
+        out.append(info);
+    }
+    std::sort(out.begin(), out.end(), [](const ConnectedSlave &a, const ConnectedSlave &b) {
+        if (a.connectedAt != b.connectedAt) return a.connectedAt < b.connectedAt;
+        return a.slaveName < b.slaveName;
+    });
+    return out;
+}
+
+bool NetServer::kickSlave(const QString &slaveId, const QString &reason)
+{
+    QTcpSocket *s = m_byId.value(slaveId, nullptr);
+    if (!s) return false;
+    const QString msg = reason.trimmed().isEmpty()
+        ? QStringLiteral("已被管理端移出连接")
+        : reason.trimmed();
+    sendTo(s, TaskProto::makeAuthRejected(msg));
+    s->flush();
+
+    disconnect(s, nullptr, this, nullptr);
+    m_pendingAuth.remove(s);
+    m_ids.remove(s);
+    m_names.remove(s);
+    m_connectedAt.remove(s);
+    m_connectedAtStr.remove(s);
+    m_lastSeen.remove(s);
+    m_byId.remove(slaveId);
+    emit slaveDisconnected(slaveId);
+
+    // 优雅关闭连接以确保客户端读到 auth_rejected 并停止自动重连
+    connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    s->disconnectFromHost();
+    QPointer<QTcpSocket> guard(s);
+    QTimer::singleShot(1500, s, [guard] {
+        if (guard) {
+            guard->abort();
+            guard->deleteLater();
+        }
+    });
+    return true;
 }
 
 QString NetServer::slaveName(const QString &slaveId) const
@@ -300,6 +355,7 @@ void NetServer::handleLine(QTcpSocket *s, const QByteArray &line)
         // 跨连接类型哈希重登记
         m_ids.insert(s, id);
         m_names.insert(s, name);
+        m_connectedAtStr.insert(s, TaskProto::nowString());
         m_byId.insert(id, s);
         sendTo(s, TaskProto::makeWelcome(TaskProto::PROTO_VERSION,
                                          TaskProto::nowString()));
@@ -338,6 +394,7 @@ void NetServer::finalizePendingSlave(QTcpSocket *s)
 
     m_ids.insert(s, pending.slaveId);
     m_names.insert(s, pending.slaveName);
+    m_connectedAtStr.insert(s, TaskProto::nowString());
     m_byId.insert(pending.slaveId, s);
     sendTo(s, TaskProto::makeWelcome(TaskProto::PROTO_VERSION,
                                      TaskProto::nowString()));
@@ -356,6 +413,7 @@ void NetServer::onSocketDisconnected()
     m_ids.remove(s);
     m_names.remove(s);
     m_connectedAt.remove(s);
+    m_connectedAtStr.remove(s);
     m_lastSeen.remove(s);
     if (!pendingId.isEmpty())
         emit slaveConfirmationCanceled(pendingId);
@@ -401,6 +459,7 @@ void NetServer::dropSocket(QTcpSocket *s)
     m_ids.remove(s);
     m_names.remove(s);
     m_connectedAt.remove(s);
+    m_connectedAtStr.remove(s);
     m_lastSeen.remove(s);
     if (!pendingId.isEmpty())
         emit slaveConfirmationCanceled(pendingId);

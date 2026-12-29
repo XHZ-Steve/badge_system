@@ -20,7 +20,7 @@ int main(int argc, char **argv)
     ProofUploadServer server;
     if (!directory.isValid() || !server.start(QStringLiteral("test-client"),
                                                QStringLiteral("测试登记端"), directory.path(),
-                                               QStringLiteral("https://192.168.1.9:17894/"))) {
+                                               QStringLiteral("192.168.1.9"))) {
         std::cerr << "FAILED: server start\n";
         return 1;
     }
@@ -44,8 +44,9 @@ int main(int argc, char **argv)
             discovery.readDatagram(datagram.data(), datagram.size(), &sender);
             const QJsonObject found = QJsonDocument::fromJson(datagram).object();
             advertisedRegistrationUrl = advertisedRegistrationUrl
-                || found.value(QStringLiteral("registration_url")).toString()
-                    == QStringLiteral("https://192.168.1.9:17894/");
+                || (found.value(QStringLiteral("master_host")).toString()
+                        == QStringLiteral("192.168.1.9")
+                    && found.value(QStringLiteral("mobile_port")).toInt() == 17896);
             const int port = found.value(QStringLiteral("port")).toInt();
             const QString token = found.value(QStringLiteral("token")).toString();
             if (port <= 0 || token.isEmpty()) continue;

@@ -94,6 +94,20 @@ int main(int argc, char **argv)
     if (!require(task.name == "snapshot-name" && task.className == "snapshot-class"
                      && task.department == "snapshot-department" && task.boarding == QStringLiteral("走读"),
                  "display leaves task snapshot unchanged")) return 1;
+    // Registration view shows 已取走 for picked-up completed tasks, 已完成 otherwise.
+    {
+        QTableWidget regTable(2, 12);
+        TaskProto::PrintTask completedUnpicked = task;
+        completedUnpicked.status = QStringLiteral("已完成");
+        completedUnpicked.pickedUp = false;
+        TaskProto::PrintTask completedPicked = completedUnpicked;
+        completedPicked.pickedUp = true;
+        fillRow(&regTable, 0, completedUnpicked, View::Registration);
+        fillRow(&regTable, 1, completedPicked, View::Registration);
+        if (!require(regTable.item(0, 8)->text() == QStringLiteral("已完成")
+                         && regTable.item(1, 8)->text() == QStringLiteral("已取走"),
+                     "registration view distinguishes picked-up completed tasks")) return 1;
+    }
     std::cout << "Task table checks passed\n";
     return 0;
 }

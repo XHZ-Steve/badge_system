@@ -205,71 +205,62 @@ namespace {
 
 void MainWindow::onGenerateTemplate()
 {
-    QStringList headers = {
+    const QStringList headers = {
         QStringLiteral("届数"), QStringLiteral("专业部"), QStringLiteral("班级"),
         QStringLiteral("姓名"), QStringLiteral("性别"), QStringLiteral("走读/住宿")
     };
+    const QVector<QStringList> sampleRows = {
+        headers,
+        {QStringLiteral("24"), QStringLiteral("信息技术部"), QStringLiteral("24计算机1班"), QStringLiteral("张三"), QStringLiteral("男"), QStringLiteral("住宿")},
+        {QStringLiteral("23"), QStringLiteral("现代服务部"), QStringLiteral("23商贸班"), QStringLiteral("李四"), QStringLiteral("女"), QStringLiteral("走读")},
+        {QStringLiteral("25"), QStringLiteral("机电工程部"), QStringLiteral("25机电班"), QStringLiteral("王五"), QStringLiteral("男"), QStringLiteral("住宿")}
+    };
 
-    // 弹出选择: xlsx 或 csv (CSV 兼容性最好, 推荐)
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("选择模板格式"));
+    dlg.setWindowTitle(QStringLiteral("生成导入模板"));
     auto *vl = new QVBoxLayout(&dlg);
-    vl->addWidget(new QLabel(QStringLiteral(
-        "推荐选择【CSV】格式 (兼容性 100%):\n"
-        " • 在任何 Excel/WPS/记事本 中都能正常打开编辑\n"
-        " • 导入程序时 100% 不会出现 xlsx 解析不出列的问题\n\n"
-        "XLSX 格式仅用于需要美观样式或发送给他人使用时。")));
-    auto *btnCsv = new QPushButton(QStringLiteral("生成 CSV 模板 (推荐)"));
-    auto *btnXlsx = new QPushButton(QStringLiteral("生成 XLSX 模板"));
-    auto *btnCancel = new QPushButton(QStringLiteral("取消"));
+    vl->addWidget(new QLabel(QStringLiteral("选择模板文件格式（已内置 3 条示例行）："), &dlg));
+    auto *btnXlsx = new QPushButton(QStringLiteral("Excel 模板 (.xlsx，推荐)"), &dlg);
+    auto *btnCsv = new QPushButton(QStringLiteral("CSV 模板 (.csv)"), &dlg);
+    auto *btnCancel = new QPushButton(QStringLiteral("取消"), &dlg);
+    btnXlsx->setProperty("variant", QStringLiteral("primary"));
     auto *row = new QHBoxLayout;
-    row->addWidget(btnCsv);
     row->addWidget(btnXlsx);
+    row->addWidget(btnCsv);
     row->addWidget(btnCancel);
     vl->addLayout(row);
-    QObject::connect(btnCancel, &QPushButton::clicked, &dlg, [&]{ dlg.reject(); });
-    int choice = 0; // 1=CSV, 2=XLSX
-    QObject::connect(btnCsv, &QPushButton::clicked, &dlg, [&]{ choice = 1; dlg.accept(); });
-    QObject::connect(btnXlsx, &QPushButton::clicked, &dlg, [&]{ choice = 2; dlg.accept(); });
+    QObject::connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    int choice = 0;
+    QObject::connect(btnXlsx, &QPushButton::clicked, &dlg, [&] { choice = 2; dlg.accept(); });
+    QObject::connect(btnCsv, &QPushButton::clicked, &dlg, [&] { choice = 1; dlg.accept(); });
     if (dlg.exec() != QDialog::Accepted || choice == 0) return;
 
-    QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-    QString f;
-    if (choice == 1) {
-        f = QFileDialog::getSaveFileName(this, QStringLiteral("保存 CSV 模板"),
-            desktop + QStringLiteral("/人员信息模板.csv"),
-            QStringLiteral("CSV 文本 (*.csv)"));
-    } else {
-        f = QFileDialog::getSaveFileName(this, QStringLiteral("保存 Excel 模板"),
-            desktop + QStringLiteral("/人员信息模板.xlsx"),
-            QStringLiteral("Excel 文件 (*.xlsx)"));
-    }
+    const QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    const QString f = (choice == 1)
+        ? QFileDialog::getSaveFileName(this, QStringLiteral("保存 CSV 模板"),
+                                       desktop + QStringLiteral("/人员信息模板.csv"),
+                                       QStringLiteral("CSV 文本 (*.csv)"))
+        : QFileDialog::getSaveFileName(this, QStringLiteral("保存 Excel 模板"),
+                                       desktop + QStringLiteral("/人员信息模板.xlsx"),
+                                       QStringLiteral("Excel 文件 (*.xlsx)"));
     if (f.isEmpty()) return;
 
     bool ok = false;
     QString errMsg;
     if (choice == 1) {
-        // CSV: 带 BOM 保证 Excel 打开不乱码; 表头一行, 下面加 3 行示例
         QString csv;
-        csv += QStringLiteral("\xEF\xBB\xBF"); // UTF-8 BOM
-        csv += headers.join(QStringLiteral(","));
-        csv += QStringLiteral("\r\n");
-        // 3 行示例
-        csv += QStringLiteral("24,信息技术部,24计算机1班,张三,男,住宿\r\n");
-        csv += QStringLiteral("23,现代服务部,23商贸班,李四,女,走读\r\n");
-        csv += QStringLiteral("25,机电工程部,25机电班,王五,男,住宿\r\n");
+        for (const QStringList &line : sampleRows)
+            csv += line.join(QLatin1Char(',')) + QStringLiteral("\r\n");
         QFile out(f);
         if (out.open(QIODevice::WriteOnly)) {
-            out.write(csv.toUtf8());
+            out.write(QByteArray::fromHex("efbbbf") + csv.toUtf8());
             out.close();
             ok = true;
         } else {
             errMsg = out.errorString();
         }
     } else {
-        QVector<QStringList> rows;
-        rows.append(headers);
-        QByteArray xlsxData = buildXlsx(rows);
+        const QByteArray xlsxData = buildXlsx(sampleRows);
         if (!xlsxData.isEmpty()) {
             QFile out(f);
             if (out.open(QIODevice::WriteOnly)) {
@@ -285,18 +276,15 @@ void MainWindow::onGenerateTemplate()
     }
 
     if (!ok) {
-        QMessageBox::warning(this, QStringLiteral("失败"),
-            QStringLiteral("生成模板失败: %1").arg(errMsg));
+        QMessageBox::warning(this, QStringLiteral("生成失败"), errMsg);
         return;
     }
     logOperation(QStringLiteral("生成表格模板"),
-                 QStringLiteral("文件=%1 格式=%2").arg(QFileInfo(f).fileName()).arg(choice == 1 ? QStringLiteral("CSV") : QStringLiteral("XLSX")));
-    QString tip = choice == 1
-        ? QStringLiteral("CSV 模板已生成:\n%1\n\n提示:\n"
-                         " • Excel/WPS 打开直接在原文件里改; 如果乱码就用记事本打开→另存为→编码UTF-8\n"
-                         " • 填好后, 程序点\"导入Excel\"→文件类型选\"CSV文本\"即可导入。")
-        : QStringLiteral("XLSX 模板已生成:\n%1\n\n提示: 如果导入时报\"仅1列\", 就改用 CSV 模板(最稳)。");
-    QMessageBox::information(this, QStringLiteral("成功"), tip.arg(f));
+                 QStringLiteral("文件=%1 格式=%2")
+                     .arg(QFileInfo(f).fileName(), choice == 1 ? QStringLiteral("CSV") : QStringLiteral("XLSX")));
+    showTempStatus(QStringLiteral("模板已保存：%1").arg(QFileInfo(f).fileName()));
+    QMessageBox::information(this, QStringLiteral("模板已生成"),
+                             QStringLiteral("已保存到：\n%1\n填写后通过「文件 → 导入人员表格」即可导入。").arg(f));
 }
 
 void MainWindow::onExportExcel()

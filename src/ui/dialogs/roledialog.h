@@ -2,10 +2,13 @@
 
 #include <QDialog>
 #include <QString>
+#include <QVector>
 
+class QComboBox;
 class QLabel;
-class QLineEdit;
 class QRadioButton;
+class MasterDiscoveryClient;
+struct DiscoveredMaster;
 
 class RoleDialog : public QDialog
 {
@@ -16,11 +19,16 @@ public:
     void apply();
 
 private:
+    QString selectedEndpointText() const;
+    void refreshDiscoveredMasters(const QVector<DiscoveredMaster> &masters);
+
     int &m_role;
     QString &m_slaveHost;
     int &m_slavePort;
     QRadioButton *m_rbMaster = nullptr;
     QRadioButton *m_rbSlave = nullptr;
     QLabel *m_localIpLabel = nullptr;
-    QLineEdit *m_hostEdit = nullptr;
+    QComboBox *m_hostCombo = nullptr;
+    QLabel *m_portLabel = nullptr;
+    MasterDiscoveryClient *m_discovery = nullptr;
 };

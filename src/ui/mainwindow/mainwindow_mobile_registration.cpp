@@ -1,8 +1,6 @@
 #include "mainwindow.h"
 #include "faceruntime.h"
 #include "mobileregistrationserver.h"
-#include "registrationqrlink.h"
-#include "networkaddresses.h"
 
 #include <QFile>
 #include <QBuffer>
@@ -11,35 +9,20 @@
 #include <QImageReader>
 #include <QMessageAuthenticationCode>
 #include <QSaveFile>
-#include <QSslCertificate>
-#include <QSslKey>
-#include <QSslServer>
-#include <QSslSocket>
 #include <QUuid>
-#include <QHttpServer>
-#include <QHttpServerConfiguration>
-#include <QHttpServerRequest>
-#include <QHttpServerResponse>
-#include <QHttpHeaders>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QLabel>
 #include <QMessageBox>
 #include <QProcess>
 #include <QSemaphore>
-#include <QNetworkInterface>
 #include <QSqlQuery>
 #include <QTableWidget>
-#include <QTcpServer>
 #include <QTimer>
 #include <QtConcurrentRun>
-#include <QFuture>
 #include <memory>
 
 namespace {
-using Code = QHttpServerResponse::StatusCode;
 constexpr qsizetype maxFacePhoto = 512 * 1024;
-const auto webSource = QStringLiteral("网页登记");
 const auto mobileSource = QStringLiteral("手机登记");
 const auto pendingPayment = QStringLiteral("待付款");
 
@@ -104,11 +87,6 @@ FaceMatchOutcome executeFaceMatch(const FaceRuntime &runtime, const QString &dat
     }};
 }
 
-QHttpServerResponse reply(const QString &message, Code code = Code::Ok)
-{
-    return QHttpServerResponse(QJsonObject{{QStringLiteral("message"), message}}, code);
-}
-
 quint16 configuredPort(const char *variable, quint16 fallback)
 {
     bool ok = false;
@@ -117,193 +95,7 @@ quint16 configuredPort(const char *variable, quint16 fallback)
 }
 }
 
-void MainWindow::updateWebRegistration()
-{
-    updateMobileRegistration();
-    if (!m_webRegistrationLink) return;
-    const bool enabled = m_role == 0 && m_netServer && m_netServer->isListening()
-        && !qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH");
-    if (!enabled) {
-        delete m_webRegistration;
-        m_webRegistration = nullptr;
-        m_webRegistrationLink->hide();
-        return;
-    }
-    if (m_webRegistration) return;
-    if (m_registrationSecret.isEmpty())
-        m_registrationSecret = QUuid::createUuid().toRfc4122() + QUuid::createUuid().toRfc4122();
-    const auto webPort = configuredPort("BADGE_WEB_PORT", 17894);
-    const auto redirectPort = configuredPort("BADGE_WEB_REDIRECT_PORT", 17895);
-    auto *server = new QHttpServer(this);
-    QTcpServer *listener = new QTcpServer(server);
-    const QDir tlsDir(QDir(m_databaseDir).filePath(QStringLiteral("web-tls")));
-    const auto certificates = QSslCertificate::fromPath(tlsDir.filePath(QStringLiteral("certificate.pem")));
-    QFile keyFile(tlsDir.filePath(QStringLiteral("key.pem")));
-    const auto now = QDateTime::currentDateTimeUtc();
-    const bool certificateCurrent = !certificates.isEmpty()
-        && certificates.first().effectiveDate() <= now && certificates.first().expiryDate() >= now;
-    bool secure = false;
-    if (QSslSocket::supportsSsl() && certificateCurrent && keyFile.open(QIODevice::ReadOnly)) {
-        const QSslKey key(&keyFile, QSsl::Rsa);
-        if (!key.isNull()) {
-            auto *tls = new QSslServer(server);
-            auto configuration = QSslConfiguration::defaultConfiguration();
-            configuration.setLocalCertificateChain(certificates);
-            configuration.setPrivateKey(key);
-            configuration.setProtocol(QSsl::TlsV1_2OrLater);
-            tls->setSslConfiguration(configuration);
-            delete listener;
-            listener = tls;
-            secure = true;
-        }
-    }
-    QList<std::pair<QHostAddress, int>> subnets{{QHostAddress::LocalHost, 32}};
-    QStringList addresses{QStringLiteral("127.0.0.1")};
-    QList<QUrl> links;
-    for (const auto &interface : QNetworkInterface::allInterfaces()) {
-        if (!(interface.flags() & QNetworkInterface::IsUp)
-            || (interface.flags() & QNetworkInterface::IsLoopBack)) continue;
-        for (const auto &entry : interface.addressEntries()) {
-            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0)
-                continue;
-            subnets.append({entry.ip(), entry.prefixLength()});
-            addresses.append(entry.ip().toString());
-        }
-    }
-    QHttpServerConfiguration config;
-    config.setWhitelist(subnets);
-    config.setMaximumBodySize(740 * 1024);
-    config.setRateLimitPerSecond(5);
-    server->setConfiguration(config);
-    auto allowedHost = [addresses](const QHttpServerRequest &req) {
-        const QString host = QString::fromLatin1(req.value("Host"));
-        return addresses.contains(host.section(QLatin1Char(':'), 0, 0));
-    };
-    server->route("/", QHttpServerRequest::Method::Get, [allowedHost, secure](const QHttpServerRequest &req) {
-        if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
-        if (!secure && !req.remoteAddress().isLoopback()) {
-            return QHttpServerResponse("text/html; charset=utf-8", QByteArray(
-                "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>"
-                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>网页登记</title><main style='max-width:34rem;margin:12vh auto;padding:0 1rem;font:1rem system-ui'>"
-                "<h1>网页登记需要 HTTPS</h1><p>已连接到管理端。请联系管理员配置并信任局域网 HTTPS 证书，"
-                "然后打开管理端显示的 HTTPS 登记地址。</p></main></html>"));
-        }
-        QFile html(QStringLiteral(":/resources/web-registration.html"));
-        if (!html.open(QIODevice::ReadOnly)) return QHttpServerResponse(Code::InternalServerError);
-        return QHttpServerResponse("text/html; charset=utf-8", html.readAll());
-    });
-    const auto faceSlots = std::make_shared<QSemaphore>(1);
-    const QByteArray secret = m_registrationSecret;
-    server->route("/prices", QHttpServerRequest::Method::Get, [this, allowedHost](const QHttpServerRequest &req) {
-        if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
-        return QHttpServerResponse(remotePricesJson());
-    });
-    server->route("/classes", QHttpServerRequest::Method::Get, [this, allowedHost](const QHttpServerRequest &req) {
-        if (!allowedHost(req)) return QHttpServerResponse(Code::Forbidden);
-        return QHttpServerResponse(QJsonArray::fromStringList(m_db.distinctClasses()));
-    });
-    server->route("/face-match", QHttpServerRequest::Method::Post,
-                  [this, allowedHost, faceSlots, secret, secure](const QHttpServerRequest &req) -> QFuture<QHttpServerResponse> {
-        if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
-            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请求来源无效"), Code::Forbidden));
-        if (!secure && !req.remoteAddress().isLoopback())
-            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请使用 HTTPS 登记地址"), Code::Forbidden));
-        const QByteArray image = req.body();
-        const bool burst = req.value("Content-Type") == "application/json";
-        bool valid = image.size() >= 3 && image.size() <= maxFacePhoto
-            && req.value("Content-Type") == "image/jpeg" && image.startsWith("\xff\xd8\xff");
-        if (burst) valid = isValidBurstArray(QJsonDocument::fromJson(image).array());
-        if (!valid)
-            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("请重新拍摄照片"), Code::BadRequest));
-        const auto runtime = faceRuntime();
-        if (!runtime.ready())
-            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端尚未安装人脸识别组件"), Code::ServiceUnavailable));
-        if (!faceSlots->tryAcquire())
-            return QtFuture::makeReadyValueFuture(reply(QStringLiteral("管理端正在识别，请稍后再试"), Code::ServiceUnavailable));
-        const auto database = m_dbPath;
-        return QtConcurrent::run([runtime, database, image, faceSlots, secret, burst] {
-            const auto outcome = executeFaceMatch(runtime, database, image, faceSlots, secret, burst);
-            return QHttpServerResponse(outcome.body, static_cast<Code>(outcome.statusCode));
-        });
-    });
-    server->route("/registration", QHttpServerRequest::Method::Post,
-                  [this, allowedHost, secure](const QHttpServerRequest &req) {
-        if (!allowedHost(req) || req.value("X-Badge-Registration") != "1")
-            return reply(QStringLiteral("请求来源无效"), Code::Forbidden);
-        if (!secure && !req.remoteAddress().isLoopback())
-            return reply(QStringLiteral("请使用 HTTPS 登记地址"), Code::Forbidden);
-        int statusCode = 201;
-        const auto body = handleRemoteRegistration(QJsonDocument::fromJson(req.body()).object(), webSource, &statusCode);
-        return QHttpServerResponse(body, static_cast<Code>(statusCode));
-    });
-    if (!listener->listen(QHostAddress::AnyIPv4, webPort) || !server->bind(listener)) {
-        delete server;
-        m_webRegistrationLink->setRegistrationLinks(QStringLiteral("网页登记端口 %1 无法监听").arg(webPort));
-    } else {
-        m_webRegistration = server;
-        const QStringList lan = localIpv4Addresses();
-        const auto certified = secure ? certificates.first().subjectAlternativeNames().values(QSsl::IpAddressEntry)
-                                      : QList<QString>{};
-        const QStringList displayAddresses = secure ? addresses : lan;
-        for (const auto &address : displayAddresses) {
-            if (secure) {
-                if (QHostAddress(address).isLoopback() || !certified.contains(address)) continue;
-            }
-            const auto url = QStringLiteral("%1://%2:%3/").arg(secure ? QStringLiteral("https") : QStringLiteral("http"), address).arg(webPort);
-            links.append(QUrl(url));
-        }
-        QString hint = QStringLiteral("网页登记（HTTPS）");
-        QStringList unmatched;
-        for (const auto &address : lan)
-            if (!certified.contains(address)) unmatched.append(address);
-        if (!secure) {
-            hint = !QSslSocket::supportsSsl() ? QStringLiteral("网页登记 · HTTPS 运行库不可用")
-                : !certificates.isEmpty() && !certificateCurrent ? QStringLiteral("网页登记 · HTTPS 证书已过期或尚未生效")
-                : QStringLiteral("网页登记 · 未配置有效 HTTPS 证书");
-            if (!links.isEmpty()) hint += QStringLiteral("（HTTP 仅供检查连通）");
-        } else if (links.isEmpty()) {
-            hint = QStringLiteral("网页登记 · HTTPS 证书未覆盖当前局域网 IP");
-        }
-        const bool lanRegistration = secure && !links.isEmpty();
-        const QString setupHint = !lanRegistration && !lan.isEmpty()
-            ? QStringLiteral("　为 %1 配置 HTTPS 后可用手机登记").arg(unmatched.join(QStringLiteral("、")))
-            : !lanRegistration && lan.isEmpty() ? QStringLiteral("　未检测到局域网 IP") : QString();
-        if (links.isEmpty() && (!secure || certified.contains(QStringLiteral("127.0.0.1")))) {
-            links.append(QUrl(QStringLiteral("%1://127.0.0.1:%2/")
-                        .arg(secure ? QStringLiteral("https") : QStringLiteral("http")).arg(webPort)));
-        }
-        QString redirectHint;
-        if (secure) {
-            auto *redirect = new QHttpServer(server);
-            auto *http = new QTcpServer(redirect);
-            auto redirectConfig = config;
-            redirectConfig.setMaximumBodySize(4096);
-            redirect->setConfiguration(redirectConfig);
-            redirect->route("/", QHttpServerRequest::Method::Get, [addresses, certified, webPort](const QHttpServerRequest &req) {
-                const auto host = QString::fromLatin1(req.value("Host")).section(QLatin1Char(':'), 0, 0);
-                if (!addresses.contains(host) || !certified.contains(host))
-                    return QHttpServerResponse(Code::Forbidden);
-                QHttpHeaders headers;
-                headers.append(QHttpHeaders::WellKnownHeader::Location,
-                               QStringLiteral("https://%1:%2/").arg(host).arg(webPort).toLatin1());
-                QHttpServerResponse response(Code::TemporaryRedirect);
-                response.setHeaders(std::move(headers));
-                return response;
-            });
-            if (http->listen(QHostAddress::AnyIPv4, redirectPort) && redirect->bind(http))
-                redirectHint = QStringLiteral("　HTTP 跳转端口 %1").arg(redirectPort);
-            else {
-                delete redirect;
-                redirectHint = QStringLiteral("　HTTP 跳转端口 %1 无法监听").arg(redirectPort);
-            }
-        }
-        m_webRegistrationLink->setRegistrationLinks(hint, links, setupHint + redirectHint, lanRegistration);
-    }
-    m_webRegistrationLink->show();
-}
-
-void MainWindow::confirmWebRegistrationPayment()
+void MainWindow::confirmPendingPayment()
 {
     if (m_role != 0 || !m_pendingPaymentTable) return;
     const auto *item = m_pendingPaymentTable->item(m_pendingPaymentTable->currentRow(), 0);
@@ -371,6 +163,7 @@ void MainWindow::refreshPendingPayments()
         }
         if (task.taskKey == selected) m_pendingPaymentTable->selectRow(row);
     }
+    updateTaskTabToolTips();
 }
 
 QJsonObject MainWindow::remotePricesJson() const
@@ -403,8 +196,7 @@ QJsonObject MainWindow::handleRemoteRegistration(const QJsonObject &fields, cons
     if (note.size() > 200 || (!boardingChange && !classChange && reason != QStringLiteral("损坏或丢失")))
         return fail(QStringLiteral("请检查登记原因和备注"), 400);
     for (const auto &task : m_db.printTasks(pendingPayment)) {
-        if (task.studentId == student.id
-            && (task.source == webSource || task.source == mobileSource)) {
+        if (task.studentId == student.id && task.source == mobileSource) {
             if (statusCode) *statusCode = 200;
             return QJsonObject{{QStringLiteral("ok"), true},
                                {QStringLiteral("message"), QStringLiteral("已有待付款登记，请到管理端确认。")}};
@@ -474,7 +266,7 @@ QJsonObject MainWindow::handleRemoteRegistration(const QJsonObject &fields, cons
     }
     refreshPrintTasks();
     logOperation(source, task.name);
-    showTempStatus(source == mobileSource ? QStringLiteral("已收到手机登记") : QStringLiteral("已收到网页登记"));
+    showTempStatus(QStringLiteral("已收到手机登记"));
     if (statusCode) *statusCode = 201;
     return QJsonObject{{QStringLiteral("ok"), true},
                        {QStringLiteral("message"), QStringLiteral("登记已提交，请到管理端确认付款。")}};

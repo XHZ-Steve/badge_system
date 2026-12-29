@@ -20,6 +20,7 @@
 #include <QMediaCaptureSession>
 #include <QMediaDevices>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QRegion>
 #include <QScreen>
@@ -28,8 +29,52 @@
 #include <QToolTip>
 #include <QUuid>
 #include <QVBoxLayout>
-#include <QVideoWidget>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QtConcurrent/QtConcurrentRun>
+
+namespace {
+
+class MirroredCameraPreview final : public QWidget
+{
+public:
+    explicit MirroredCameraPreview(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMinimumSize(720, 460);
+    }
+
+    void setFrame(const QImage &frame)
+    {
+        m_frame = frame;
+        update();
+    }
+
+    void clear()
+    {
+        m_frame = {};
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::black);
+        if (m_frame.isNull()) return;
+        const QSize size = m_frame.size().scaled(this->size(), Qt::KeepAspectRatio);
+        const QRect area(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+        painter.save();
+        painter.translate(area.left() + area.right() + 1, 0);
+        painter.scale(-1.0, 1.0);
+        painter.drawImage(area, m_frame);
+        painter.restore();
+    }
+
+private:
+    QImage m_frame;
+};
+
+} // namespace
 
 void MainWindow::showPhotoHoverPreview(const QString &path, const QPoint &globalPos)
 {
@@ -181,14 +226,12 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
     layout->addLayout(top);
 
     auto *stack = new QStackedWidget;
-    auto *video = new QVideoWidget;
-    video->setMinimumSize(720, 460);
-    video->setAspectRatioMode(Qt::KeepAspectRatio);
+    auto *videoPreview = new MirroredCameraPreview;
     auto *photoPreview = new QLabel;
     photoPreview->setMinimumSize(720, 460);
     photoPreview->setAlignment(Qt::AlignCenter);
     UiKit::setRole(photoPreview, QStringLiteral("canvas"));
-    stack->addWidget(video);
+    stack->addWidget(videoPreview);
     stack->addWidget(photoPreview);
     layout->addWidget(stack, 1);
 
@@ -225,10 +268,18 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
 
     QMediaCaptureSession session(&dialog);
     QImageCapture imageCapture(&dialog);
-    session.setVideoOutput(video);
+    QVideoSink videoSink(&dialog);
+    session.setVideoSink(&videoSink);
     session.setImageCapture(&imageCapture);
     QCamera *camera = nullptr;
     QImage capturedImage;
+
+    connect(&videoSink, &QVideoSink::videoFrameChanged, &dialog,
+            [stack, videoPreview](const QVideoFrame &frame) {
+        if (stack->currentWidget() != videoPreview) return;
+        const QImage image = frame.toImage();
+        if (!image.isNull()) videoPreview->setFrame(image);
+    });
 
     const auto startCamera = [&](int index) {
         if (camera) {
@@ -237,7 +288,8 @@ QImage MainWindow::captureCameraImage(const QString &title, const QString &accep
             camera->deleteLater();
         }
         capturedImage = QImage();
-        stack->setCurrentWidget(video);
+        videoPreview->clear();
+        stack->setCurrentWidget(videoPreview);
         retryButton->setEnabled(false);
         useButton->setEnabled(false);
         captureButton->setEnabled(false);

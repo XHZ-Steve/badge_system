@@ -8,6 +8,7 @@
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -30,13 +31,18 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSet>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QStyleOptionComboBox>
+#include <QStyleOptionSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -231,7 +237,7 @@ private:
     bool m_userResized = false;
 };
 
-QString buildStyleSheet(bool dark, bool translucentBackdrop)
+QString buildStyleSheet(bool dark, bool translucentBackdrop, bool smoothHover)
 {
     const QString win = dark ? QStringLiteral("#1e1e1e") : QStringLiteral("#ffffff");
     const QString surface = dark ? QStringLiteral("#252526") : QStringLiteral("#f3f3f3");
@@ -242,9 +248,14 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         ? (dark ? QStringLiteral("rgba(37,37,38,185)") : QStringLiteral("rgba(243,243,243,190)"))
         : surface;
     const QString elevated = dark ? QStringLiteral("#2d2d30") : QStringLiteral("#e8e8e8");
-    const QString hoverBg = dark ? QStringLiteral("#37373d") : QStringLiteral("#e2e6ea");
+    const QString hoverBg = dark ? QStringLiteral("#383b42") : QStringLiteral("#eaeef4");
+    const QString subtleHoverBg = dark ? QStringLiteral("rgba(255,255,255,0.075)") : QStringLiteral("rgba(15,23,42,0.055)");
+    const QString itemHoverBg = dark ? QStringLiteral("rgba(255,255,255,0.055)") : QStringLiteral("rgba(15,23,42,0.045)");
     const QString border = dark ? QStringLiteral("#3c3c3c") : QStringLiteral("#dcdcdc");
-    const QString inputBorder = dark ? QStringLiteral("#474747") : QStringLiteral("#c8c8c8");
+    const QString splitterHandle = dark ? QStringLiteral("rgba(255,255,255,0.08)")
+                                        : QStringLiteral("rgba(15,23,42,0.10)");
+    const QString inputBorder = dark ? QStringLiteral("#45484e") : QStringLiteral("#cfd4dc");
+    const QString hoverBorder = dark ? QStringLiteral("#686e78") : QStringLiteral("#9aa4b2");
     const QString text = dark ? QStringLiteral("#d4d4d4") : QStringLiteral("#2c2c2c");
     const QString muted = dark ? QStringLiteral("#8a8a8a") : QStringLiteral("#6e6e6e");
     const QString sel = dark ? QStringLiteral("#264f78") : QStringLiteral("#cce8ff");
@@ -271,43 +282,63 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
                                   : QStringLiteral(":/resources/ui/chevron-down-light.svg");
     const QString checkWhite = QStringLiteral(":/resources/ui/check-white.svg");
 
+    const QString instantHoverQss = smoothHover
+        ? QString()
+        : QStringLiteral(
+            "QTabBar::tab:hover:!selected{background:@elevated@;color:@text@;}"
+            "QLineEdit:hover,QSpinBox:hover,QDoubleSpinBox:hover,QComboBox:hover{border-color:@hoverBorder@;}"
+            "QComboBox::drop-down:hover{background:@subtleHoverBg@;}"
+            "QSpinBox::up-button:hover,QDoubleSpinBox::up-button:hover,QSpinBox::down-button:hover,QDoubleSpinBox::down-button:hover{background:@subtleHoverBg@;}"
+            "QPushButton:hover{background:@hoverBg@;border-color:@hoverBorder@;}"
+            "QPushButton[variant=\"primary\"]:hover{background:@accentHover@;border-color:@accentHover@;}"
+            "QPushButton[variant=\"face\"]:hover{background:@accentHover@;border-color:@accentHover@;}"
+            "QPushButton[variant=\"danger\"]:hover{background:@dangerBg@;}"
+            "QPushButton[variant=\"ghost\"]:hover{background:@subtleHoverBg@;}"
+            "QPushButton[variant=\"segment\"]:hover{color:@text@;background:@hoverBg@;}"
+            "QPushButton[role=\"sectionHeader\"]:hover{background:@hoverBg@;}"
+            "QToolButton:hover{background:@hoverBg@;border-color:@hoverBorder@;}"
+            "QToolButton[role=\"statusButton\"]:hover{background:rgba(255,255,255,0.16);}"
+            "QSplitter::handle:hover{background:@accent@;}");
+
     QString qss = QStringLiteral(
         // Root workspace containers (translucent when Windows 11 backdrop is active)
         "QMainWindow{background:@winBackdrop@;}"
         "QTabWidget#mainWorkspaceTabs{background:@winBackdrop@;border:none;}"
         "QTabWidget::pane{background:@winBackdrop@;border:1px solid @border@;border-radius:0;top:-1px;}"
+        "QTabWidget#taskListsTabs::pane{background:transparent;border:none;border-top:1px solid @border@;top:-1px;}"
+        "QLabel#taskBadgePreview{background:transparent;border:none;}"
         "QTabBar{background:@surfaceBackdrop@;}"
         "QTabBar::tab{background:@surfaceBackdrop@;color:@muted@;padding:7px 16px;border:none;border-right:1px solid @border@;border-top:2px solid transparent;border-top-left-radius:6px;border-top-right-radius:6px;min-height:26px;}"
         "QTabBar::tab:selected{background:@winBackdrop@;color:@text@;border-top:2px solid @accent@;font-weight:600;}"
-        "QTabBar::tab:hover:!selected{background:@elevated@;color:@text@;}"
 
-        // Menu bar & popup menus
+        // Menu bar & popup menus (Win11 DWM rounded border when dwmRounded=true)
         "QMenuBar{background:@surfaceBackdrop@;color:@text@;border-bottom:1px solid @border@;padding:2px 6px;}"
         "QMenuBar::item{background:transparent;padding:5px 10px;border-radius:6px;}"
         "QMenuBar::item:selected{background:@hoverBg@;}"
-        "QMenu{background:@surface@;color:@text@;border:1px solid @border@;border-radius:8px;padding:4px;}"
-        "QMenu::item{padding:6px 22px 6px 12px;margin:1px 2px;border-radius:4px;}"
+        "QMenu{background:@surface@;color:@text@;border:1px solid @border@;border-radius:8px;padding:5px;}"
+        "QMenu[dwmRounded=\"true\"]{border:none;border-radius:0;}"
+        "QMenu::item{padding:6px 20px 6px 12px;margin:1px 2px;border-radius:5px;}"
         "QMenu::item:selected{background:@menuSel@;color:@selText@;}"
         "QMenu::separator{height:1px;background:@border@;margin:4px 8px;}"
+        "QMenu#trayContextMenu{min-width:156px;padding:6px;}"
+        "QMenu#trayContextMenu::item{padding:7px 18px 7px 14px;margin:1px 2px;border-radius:5px;}"
 
-        // Inputs & selectors (styled dropdown & spinbox buttons, crisp inner edit)
+        // Inputs & selectors (inset dropdown & spinbox buttons keep outer rounded border unbroken)
         "QLineEdit,QPlainTextEdit,QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{"
         "  background:@surface@;color:@text@;border:1px solid @inputBorder@;border-radius:6px;"
         "  padding:3px 8px;min-height:28px;selection-background-color:@sel@;selection-color:@selText@;}"
-        "QComboBox{padding:3px 26px 3px 8px;}"
+        "QComboBox{padding:3px 28px 3px 8px;}"
         "QSpinBox,QDoubleSpinBox{padding:3px 24px 3px 8px;}"
-        "QLineEdit:hover,QSpinBox:hover,QDoubleSpinBox:hover,QComboBox:hover{border-color:@muted@;}"
         "QLineEdit:focus,QPlainTextEdit:focus,QTextEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus,QComboBox:focus{border-color:@accent@;}"
         "QLineEdit:disabled,QSpinBox:disabled,QDoubleSpinBox:disabled,QComboBox:disabled{color:@disabledText@;border-color:@border@;}"
-        "QComboBox QLineEdit{border:none;background:transparent;padding:0;margin:0;min-height:0;}"
-        "QComboBox::drop-down{subcontrol-origin:border;subcontrol-position:top right;width:24px;border:none;border-left:1px solid transparent;border-top-right-radius:5px;border-bottom-right-radius:5px;background:transparent;}"
-        "QComboBox::drop-down:hover{background:@hoverBg@;border-left-color:@border@;}"
+        "QComboBox QLineEdit,QComboBox QLineEdit:hover,QComboBox QLineEdit:focus{border:none;background:transparent;padding:0;margin:0;min-height:0;}"
+        "QComboBox::drop-down{subcontrol-origin:padding;subcontrol-position:top right;width:24px;margin:2px 2px 2px 0;border:none;border-radius:4px;background:transparent;}"
         "QComboBox::down-arrow{image:url(@chevDown@);width:10px;height:10px;}"
         "QComboBox QAbstractItemView{background:@surface@;color:@text@;border:1px solid @border@;border-radius:6px;padding:3px;selection-background-color:@menuSel@;selection-color:@selText@;outline:none;}"
         "QComboBox QAbstractItemView::item{min-height:26px;padding:3px 8px;border-radius:4px;}"
-        "QSpinBox::up-button,QDoubleSpinBox::up-button{subcontrol-origin:border;subcontrol-position:top right;width:22px;border:none;border-left:1px solid @border@;border-bottom:1px solid @border@;border-top-right-radius:5px;background:transparent;}"
-        "QSpinBox::down-button,QDoubleSpinBox::down-button{subcontrol-origin:border;subcontrol-position:bottom right;width:22px;border:none;border-left:1px solid @border@;border-bottom-right-radius:5px;background:transparent;}"
-        "QSpinBox::up-button:hover,QDoubleSpinBox::up-button:hover,QSpinBox::down-button:hover,QDoubleSpinBox::down-button:hover{background:@hoverBg@;}"
+        "QComboBox QAbstractItemView::item:hover:!selected{background:@itemHoverBg@;}"
+        "QSpinBox::up-button,QDoubleSpinBox::up-button{subcontrol-origin:padding;subcontrol-position:top right;width:20px;margin:1px 2px 1px 0;border:none;border-radius:3px;background:transparent;}"
+        "QSpinBox::down-button,QDoubleSpinBox::down-button{subcontrol-origin:padding;subcontrol-position:bottom right;width:20px;margin:1px 2px 1px 0;border:none;border-radius:3px;background:transparent;}"
         "QSpinBox::up-button:pressed,QDoubleSpinBox::up-button:pressed,QSpinBox::down-button:pressed,QDoubleSpinBox::down-button:pressed{background:@border@;}"
         "QSpinBox::up-arrow,QDoubleSpinBox::up-arrow{image:url(@chevUp@);width:9px;height:9px;}"
         "QSpinBox::down-arrow,QDoubleSpinBox::down-arrow{image:url(@chevDown@);width:9px;height:9px;}"
@@ -331,40 +362,33 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
 
         // Buttons & variants
         "QPushButton{background:@elevated@;color:@text@;border:1px solid @inputBorder@;border-radius:6px;padding:5px 15px;min-height:30px;}"
-        "QPushButton:hover{background:@hoverBg@;border-color:@muted@;}"
         "QPushButton:pressed{background:@border@;}"
         "QPushButton:disabled{color:@disabledText@;border-color:@border@;background:@surface@;}"
 
         "QPushButton[variant=\"primary\"]{background:@accent@;color:#ffffff;border:1px solid @accent@;font-weight:600;}"
-        "QPushButton[variant=\"primary\"]:hover{background:@accentHover@;border-color:@accentHover@;}"
         "QPushButton[variant=\"primary\"]:pressed{background:@accentPressed@;border-color:@accentPressed@;}"
         "QPushButton[variant=\"primary\"]:disabled{background:@elevated@;border-color:@border@;color:@disabledText@;}"
 
         "QPushButton[variant=\"face\"]{background:@accent@;color:#ffffff;border:1px solid @accent@;border-radius:6px;font-weight:700;padding:8px 20px;}"
-        "QPushButton[variant=\"face\"]:hover{background:@accentHover@;border-color:@accentHover@;}"
         "QPushButton[variant=\"face\"]:pressed{background:@accentPressed@;border-color:@accentPressed@;}"
         "QPushButton[variant=\"face\"]:disabled{background:@elevated@;border-color:@border@;color:@disabledText@;}"
 
         "QPushButton[variant=\"danger\"]{background:@elevated@;color:@danger@;border:1px solid @danger@;}"
-        "QPushButton[variant=\"danger\"]:hover{background:@dangerBg@;}"
         "QPushButton[variant=\"danger\"]:pressed{background:@danger@;color:#ffffff;}"
         "QPushButton[variant=\"danger\"]:disabled{background:@surface@;color:@disabledText@;border-color:@border@;}"
 
         "QPushButton[variant=\"ghost\"]{background:transparent;color:@text@;border:1px solid transparent;}"
-        "QPushButton[variant=\"ghost\"]:hover{background:@hoverBg@;}"
         "QPushButton[variant=\"ghost\"]:pressed{background:@border@;}"
         "QPushButton[role=\"iconButton\"]{padding:0;margin:0;border:none;background:transparent;min-width:32px;max-width:32px;min-height:32px;max-height:32px;}"
         "QPushButton[role=\"circleIconButton\"]{padding:0;margin:0;border:none;background:transparent;min-width:36px;max-width:36px;min-height:36px;max-height:36px;}"
 
         "QPushButton[variant=\"segment\"]{background:@surface@;color:@muted@;border:1px solid @inputBorder@;border-radius:6px;padding:4px 12px;min-height:28px;}"
-        "QPushButton[variant=\"segment\"]:hover{color:@text@;background:@hoverBg@;}"
         "QPushButton[variant=\"segment\"]:checked{background:@accent@;color:#ffffff;border-color:@accent@;font-weight:600;}"
 
         // Collapsible section header
         "QPushButton[role=\"sectionHeader\"]{background:@surface@;color:@text@;border:none;border-bottom:1px solid @border@;"
         "  border-top-left-radius:7px;border-top-right-radius:7px;border-bottom-left-radius:0;border-bottom-right-radius:0;"
         "  text-align:left;padding:7px 10px;font-weight:600;min-height:28px;}"
-        "QPushButton[role=\"sectionHeader\"]:hover{background:@hoverBg@;}"
         "QFrame[role=\"sectionCard\"]{border:1px solid @border@;border-radius:8px;background:@win@;}"
 
         // Semantic roles & tones
@@ -390,12 +414,13 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         // Tables & headers
         "QTableWidget,QTableView,QListWidget,QTreeWidget{background:@win@;alternate-background-color:@surface@;color:@text@;border:1px solid @border@;border-radius:6px;gridline-color:@border@;outline:none;}"
         "QHeaderView::section{background:@surface@;color:@text@;padding:4px 6px;border:none;border-right:1px solid @border@;border-bottom:1px solid @border@;min-height:24px;font-weight:600;}"
+        "QHeaderView::section:hover{background:@hoverBg@;}"
         "QHeaderView::up-arrow{image:url(@chevUp@);width:9px;height:9px;padding-right:4px;}"
         "QHeaderView::down-arrow{image:url(@chevDown@);width:9px;height:9px;padding-right:4px;}"
+        "QTableView::item:hover:!selected,QListWidget::item:hover:!selected,QTreeWidget::item:hover:!selected{background:@itemHoverBg@;}"
         "QTableView::item:selected,QListWidget::item:selected,QTreeWidget::item:selected{background:@sel@;color:@selText@;}"
         "QTableView::item:selected:!active,QListWidget::item:selected:!active,QTreeWidget::item:selected:!active{background:@selInactive@;color:@text@;}"
         "QToolButton{background:@elevated@;color:@text@;border:1px solid @inputBorder@;border-radius:6px;padding:4px 8px;min-height:24px;}"
-        "QToolButton:hover{background:@hoverBg@;border-color:@muted@;}"
         "QToolButton:pressed{background:@border@;}"
         "QLineEdit QToolButton{border:none;background:transparent;padding:0;margin:0;min-height:0;min-width:0;}"
         "QLineEdit QToolButton:hover{background:transparent;border:none;}"
@@ -403,11 +428,10 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         "QProgressBar{background:@surface@;border:1px solid @border@;border-radius:4px;text-align:center;color:@text@;min-height:14px;}"
         "QProgressBar::chunk{background:@accent@;border-radius:3px;}"
 
-        // Splitter handles (subtle wireframe, accent on hover)
-        "QSplitter::handle{background:@border@;}"
-        "QSplitter::handle:horizontal{width:1px;}"
-        "QSplitter::handle:vertical{height:1px;}"
-        "QSplitter::handle:hover{background:@accent@;}"
+        // Splitter handles (1px centered hairline inside a comfortable 5px grab target)
+        "QSplitter::handle{background:@splitterHandle@;}"
+        "QSplitter::handle:horizontal{width:5px;margin:0 2px;}"
+        "QSplitter::handle:vertical{height:5px;margin:2px 0;}"
 
         // Scrollbars (slim VSCode style)
         "QScrollBar:vertical{background:transparent;width:10px;margin:0;}"
@@ -426,11 +450,11 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         "QStatusBar{background:@accent@;color:#ffffff;border-top:none;min-height:26px;max-height:26px;padding:0 4px;}"
         "QStatusBar::item{border:none;margin:0;padding:0;}"
         "QToolButton[role=\"statusButton\"]{background:transparent;color:#ffffff;border:none;border-radius:3px;padding:0 8px;margin:0;min-height:20px;max-height:20px;}"
-        "QToolButton[role=\"statusButton\"]:hover{background:rgba(255,255,255,0.16);}"
         "QToolButton[role=\"statusButton\"]:pressed{background:rgba(255,255,255,0.24);}"
 
         // Floating overlays & tooltips
         "QFrame#badgeZoomOverlay{background:@overlayBg@;border:1px solid @border@;border-radius:8px;}"
+        "QScrollArea#badgePreviewScroll,QWidget#badgePreviewViewport,QLabel#badgeCanvasPreview{background:@win@;border:none;color:@muted@;}"
         "QFrame#commandPalette{background:@surface@;border:1px solid @inputBorder@;border-radius:8px;}"
         "QFrame#commandPalette QLineEdit{background:@win@;border:1px solid @accent@;border-radius:6px;padding:5px 10px;min-height:30px;}"
         "QFrame#commandPalette QListWidget{border:none;background:@surface@;border-radius:6px;}"
@@ -441,11 +465,11 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         "QWidget#settingsPage QFrame[role=\"sectionCard\"]{border-radius:4px;}"
         "QWidget#settingsPage QPushButton[role=\"sectionHeader\"]{border-top-left-radius:3px;border-top-right-radius:3px;padding:5px 10px;min-height:24px;font-size:12px;}"
         "QWidget#settingsPage QLineEdit,QWidget#settingsPage QSpinBox,QWidget#settingsPage QDoubleSpinBox,QWidget#settingsPage QComboBox{border-radius:4px;min-height:24px;padding:2px 8px;}"
-        "QWidget#settingsPage QComboBox{padding:2px 24px 2px 8px;}"
+        "QWidget#settingsPage QComboBox{padding:2px 26px 2px 8px;}"
         "QWidget#settingsPage QSpinBox,QWidget#settingsPage QDoubleSpinBox{padding:2px 22px 2px 8px;}"
         "QWidget#settingsPage QPushButton{border-radius:4px;min-height:26px;padding:3px 12px;}"
         "QWidget#settingsPage QPushButton#settingsFloatingSaveBtn{border-radius:5px;min-height:32px;padding:6px 18px;font-weight:600;}"
-    );
+    ) + instantHoverQss;
 
     const QList<QPair<QLatin1String, QString>> tokens = {
         {QLatin1String("@winBackdrop@"), winBackdrop},
@@ -454,8 +478,12 @@ QString buildStyleSheet(bool dark, bool translucentBackdrop)
         {QLatin1String("@surface@"), surface},
         {QLatin1String("@elevated@"), elevated},
         {QLatin1String("@hoverBg@"), hoverBg},
+        {QLatin1String("@subtleHoverBg@"), subtleHoverBg},
+        {QLatin1String("@itemHoverBg@"), itemHoverBg},
         {QLatin1String("@border@"), border},
+        {QLatin1String("@splitterHandle@"), splitterHandle},
         {QLatin1String("@inputBorder@"), inputBorder},
+        {QLatin1String("@hoverBorder@"), hoverBorder},
         {QLatin1String("@text@"), text},
         {QLatin1String("@muted@"), muted},
         {QLatin1String("@sel@"), sel},
@@ -585,9 +613,12 @@ void applyTheme(QApplication *app, QWidget *mainWindow, bool dark, bool transluc
     }
 
     app->setPalette(p);
-    app->setStyleSheet(buildStyleSheet(dark, translucentBackdrop));
+    const bool smoothHover = (animationLevel() != AnimationLevel::Off);
+    app->setStyleSheet(buildStyleSheet(dark, translucentBackdrop, smoothHover));
     installWheelFocusGuard(app);
+    installTableZoom(app);
     installSmoothScroll(app);
+    installSmoothHover(app);
 
     if (mainWindow) {
         if (auto *tabs = mainWindow->findChild<QTabWidget *>(QStringLiteral("mainWorkspaceTabs"))) {
@@ -822,6 +853,638 @@ void installSmoothScroll(QApplication *app)
     new SmoothScrollGuard(app);
 }
 
+void applyPopupMenuStyle(QMenu *menu)
+{
+    if (!menu) return;
+    const bool dark = isDarkPalette(menu);
+#ifdef Q_OS_WIN
+    if (menu->testAttribute(Qt::WA_WState_Created) || menu->internalWinId()) {
+        HWND hwnd = reinterpret_cast<HWND>(menu->winId());
+        if (hwnd) {
+            BOOL dm = dark ? TRUE : FALSE;
+            DwmSetWindowAttribute(hwnd, 20, &dm, sizeof(dm)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            const quint32 cornerPref = 2; // DWMWCP_ROUND
+            const HRESULT cornerHr = DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
+            const QColor borderColor = dark ? QColor(60, 60, 60) : QColor(220, 220, 220);
+            const quint32 colorRef = quint32(borderColor.red())
+                | (quint32(borderColor.green()) << 8)
+                | (quint32(borderColor.blue()) << 16);
+            DwmSetWindowAttribute(hwnd, 34, &colorRef, sizeof(colorRef)); // DWMWA_BORDER_COLOR
+            const bool rounded = SUCCEEDED(cornerHr);
+            if (menu->property("dwmRounded").toBool() != rounded) {
+                menu->setProperty("dwmRounded", rounded);
+                repolish(menu);
+            }
+            if (!rounded && !menu->testAttribute(Qt::WA_TranslucentBackground)) {
+                menu->setWindowFlags(menu->windowFlags()
+                                     | Qt::FramelessWindowHint
+                                     | Qt::NoDropShadowWindowHint);
+                menu->setAttribute(Qt::WA_TranslucentBackground, true);
+            }
+            return;
+        }
+    }
+#else
+    Q_UNUSED(dark);
+#endif
+    if (!menu->property("dwmRounded").toBool()) {
+        menu->setProperty("dwmRounded", false);
+        menu->setAttribute(Qt::WA_TranslucentBackground, true);
+    }
+}
+
+namespace {
+
+bool isInsideSettingsPage(const QWidget *widget)
+{
+    for (const QWidget *w = widget; w; w = w->parentWidget()) {
+        if (w->objectName() == QLatin1String("settingsPage"))
+            return true;
+    }
+    return false;
+}
+
+qreal controlCornerRadius(const QWidget *target)
+{
+    if (!target) return 6.0;
+    if (target->objectName() == QLatin1String("settingsFloatingSaveBtn"))
+        return 5.0;
+    if (target->property("role").toString() == QLatin1String("statusButton"))
+        return 3.0;
+    if (isInsideSettingsPage(target))
+        return 4.0;
+    return 6.0;
+}
+
+QRect comboDropDownInsetRect(const QComboBox *combo)
+{
+    if (!combo) return {};
+    const int w = combo->width();
+    const int h = combo->height();
+    if (w < 30 || h < 12) return {};
+    QStyleOptionComboBox opt;
+    opt.initFrom(combo);
+    opt.editable = combo->isEditable();
+    QRect r = combo->style()->subControlRect(QStyle::CC_ComboBox, &opt,
+                                             QStyle::SC_ComboBoxArrow, combo);
+    if (!r.isValid() || r.width() < 12)
+        r = QRect(w - 26, 2, 24, h - 4);
+    r = r.intersected(QRect(2, 2, w - 4, h - 4));
+    return r;
+}
+
+QRect spinButtonInsetRect(const QAbstractSpinBox *spin, bool up)
+{
+    if (!spin) return {};
+    const int w = spin->width();
+    const int h = spin->height();
+    if (w < 28 || h < 12) return {};
+    QStyleOptionSpinBox opt;
+    opt.initFrom(spin);
+    QRect r = spin->style()->subControlRect(QStyle::CC_SpinBox, &opt,
+                                            up ? QStyle::SC_SpinBoxUp : QStyle::SC_SpinBoxDown,
+                                            spin);
+    if (!r.isValid() || r.width() < 10) {
+        const int half = (h - 4) / 2;
+        r = up ? QRect(w - 22, 2, 20, half)
+               : QRect(w - 22, 2 + half, 20, h - 4 - half);
+    }
+    return r.intersected(QRect(2, 2, w - 4, h - 4));
+}
+
+class HoverOverlay final : public QWidget
+{
+public:
+    explicit HoverOverlay(QWidget *target)
+        : QWidget(target), m_target(target)
+    {
+        setObjectName(QStringLiteral("uikitHoverOverlay"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_StyledBackground, false);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        setGeometry(target->rect());
+        target->installEventFilter(this);
+        raise();
+        hide();
+    }
+
+    qreal outerProgress = 0.0;
+    qreal subProgress = 0.0;
+    int subPart = 0; // 0=none, 1=combo/up, 2=down
+    QHash<int, qreal> tabProgress;
+
+    void syncVisibility()
+    {
+        if (!m_target) {
+            hide();
+            return;
+        }
+        bool anyTab = false;
+        for (qreal v : std::as_const(tabProgress)) {
+            if (v > 0.004) { anyTab = true; break; }
+        }
+        const bool showNow = (outerProgress > 0.004) || (subProgress > 0.004) || anyTab;
+        if (showNow) {
+            if (geometry() != m_target->rect())
+                setGeometry(m_target->rect());
+            if (!isVisible()) {
+                show();
+                raise();
+            }
+            update();
+        } else if (isVisible()) {
+            hide();
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_target && event->type() == QEvent::Resize) {
+            setGeometry(m_target->rect());
+            if (isVisible()) update();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        if (!m_target || !m_target->isEnabled()) return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool dark = isDarkPalette(m_target);
+        if (auto *tabBar = qobject_cast<QTabBar *>(m_target.data())) {
+            paintTabBar(painter, tabBar, dark);
+            return;
+        }
+        if (auto *handle = qobject_cast<QSplitterHandle *>(m_target.data())) {
+            const qreal p = qBound(0.0, outerProgress, 1.0);
+            if (p <= 0.004) return;
+            QColor accent(QStringLiteral("#007acc"));
+            accent.setAlphaF(0.50 * p);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(accent);
+            if (handle->orientation() == Qt::Horizontal) {
+                const qreal x = (width() - 2.0) / 2.0;
+                painter.drawRoundedRect(QRectF(x, 0.0, 2.0, height()), 1.0, 1.0);
+            } else {
+                const qreal y = (height() - 2.0) / 2.0;
+                painter.drawRoundedRect(QRectF(0.0, y, width(), 2.0), 1.0, 1.0);
+            }
+            return;
+        }
+        if (auto *combo = qobject_cast<QComboBox *>(m_target.data())) {
+            paintInputControl(painter, combo, dark, true, false);
+            return;
+        }
+        if (auto *spin = qobject_cast<QAbstractSpinBox *>(m_target.data())) {
+            paintInputControl(painter, spin, dark, false, true);
+            return;
+        }
+        if (auto *edit = qobject_cast<QLineEdit *>(m_target.data())) {
+            paintInputControl(painter, edit, dark, false, false);
+            return;
+        }
+        if (auto *btn = qobject_cast<QAbstractButton *>(m_target.data())) {
+            paintButton(painter, btn, dark);
+        }
+    }
+
+private:
+    void paintTabBar(QPainter &painter, QTabBar *tabBar, bool dark) const
+    {
+        const QColor tint = dark ? QColor(255, 255, 255) : QColor(15, 23, 42);
+        const QColor accent(QStringLiteral("#007acc"));
+        for (auto it = tabProgress.cbegin(); it != tabProgress.cend(); ++it) {
+            const int idx = it.key();
+            const qreal p = qBound(0.0, it.value(), 1.0);
+            if (p <= 0.004 || idx < 0 || idx >= tabBar->count() || idx == tabBar->currentIndex())
+                continue;
+            const QRect r = tabBar->tabRect(idx);
+            if (!r.isValid()) continue;
+
+            QPainterPath path;
+            const QRectF rf = QRectF(r).adjusted(0.5, 0.5, -1.0, 0.0);
+            path.moveTo(rf.left(), rf.bottom());
+            path.lineTo(rf.left(), rf.top() + 6.0);
+            path.quadTo(rf.left(), rf.top(), rf.left() + 6.0, rf.top());
+            path.lineTo(rf.right() - 6.0, rf.top());
+            path.quadTo(rf.right(), rf.top(), rf.right(), rf.top() + 6.0);
+            path.lineTo(rf.right(), rf.bottom());
+            path.closeSubpath();
+
+            QColor bg = tint;
+            bg.setAlphaF((dark ? 0.075 : 0.055) * p);
+            painter.fillPath(path, bg);
+
+            QColor line = accent;
+            line.setAlphaF(0.45 * p);
+            painter.fillRect(QRectF(rf.left() + 6.0, rf.top(), qMax(0.0, rf.width() - 12.0), 2.0), line);
+        }
+    }
+
+    void paintInputControl(QPainter &painter, QWidget *w, bool dark, bool isCombo, bool isSpin) const
+    {
+        const qreal radius = controlCornerRadius(w);
+        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        QWidget *fw = QApplication::focusWidget();
+        const bool focused = w->hasFocus() || (fw && w->isAncestorOf(fw));
+
+        // Unbroken outer hover border + ultra-subtle lift (skipped while focused so accent focus ring dominates)
+        if (!focused && outerProgress > 0.004) {
+            const qreal p = qBound(0.0, outerProgress, 1.0);
+            QColor fill = dark ? QColor(255, 255, 255) : QColor(15, 23, 42);
+            fill.setAlphaF((dark ? 0.032 : 0.024) * p);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(fill);
+            painter.drawRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5),
+                                    qMax(2.0, radius - 0.5), qMax(2.0, radius - 0.5));
+
+            QColor borderCol = dark ? QColor(112, 118, 128) : QColor(148, 160, 176);
+            borderCol.setAlphaF(0.88 * p);
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(borderCol, 1.0));
+            painter.drawRoundedRect(bounds, radius, radius);
+        }
+
+        // Smooth inset hover pill strictly inside the dropdown / spin arrow area
+        if (subProgress > 0.004 && subPart != 0) {
+            QRect sr;
+            qreal pillR = 4.0;
+            if (isCombo) {
+                sr = comboDropDownInsetRect(static_cast<QComboBox *>(w));
+                pillR = isInsideSettingsPage(w) ? 3.0 : 4.0;
+            } else if (isSpin) {
+                sr = spinButtonInsetRect(static_cast<QAbstractSpinBox *>(w), subPart == 1);
+                pillR = 3.0;
+            }
+            if (sr.isValid() && !sr.isEmpty()) {
+                const qreal sp = qBound(0.0, subProgress, 1.0);
+                QColor pill = dark ? QColor(255, 255, 255) : QColor(15, 23, 42);
+                pill.setAlphaF((dark ? 0.11 : 0.075) * sp);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(pill);
+                painter.drawRoundedRect(QRectF(sr), pillR, pillR);
+            }
+        }
+    }
+
+    void paintButton(QPainter &painter, QAbstractButton *btn, bool dark) const
+    {
+        if (btn->isDown()) return;
+        const qreal p = qBound(0.0, outerProgress, 1.0);
+        if (p <= 0.004) return;
+
+        const QString variant = btn->property("variant").toString();
+        const QString role = btn->property("role").toString();
+        const bool isPrimary = (variant == QLatin1String("primary") || variant == QLatin1String("face"));
+        const bool isDanger = (variant == QLatin1String("danger"));
+        const bool isGhost = (variant == QLatin1String("ghost"));
+        const bool isStatus = (role == QLatin1String("statusButton"));
+        const bool isSectionHdr = (role == QLatin1String("sectionHeader"));
+        const bool isCheckedSeg = (variant == QLatin1String("segment") && btn->isChecked());
+
+        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        QPainterPath path;
+        if (isSectionHdr) {
+            const qreal r = isInsideSettingsPage(btn) ? 3.0 : 7.0;
+            path.moveTo(bounds.left(), bounds.bottom());
+            path.lineTo(bounds.left(), bounds.top() + r);
+            path.quadTo(bounds.left(), bounds.top(), bounds.left() + r, bounds.top());
+            path.lineTo(bounds.right() - r, bounds.top());
+            path.quadTo(bounds.right(), bounds.top(), bounds.right(), bounds.top() + r);
+            path.lineTo(bounds.right(), bounds.bottom());
+            path.closeSubpath();
+        } else {
+            const qreal r = controlCornerRadius(btn);
+            path.addRoundedRect(bounds, r, r);
+        }
+
+        if (isPrimary || isCheckedSeg) {
+            QColor lift(255, 255, 255);
+            lift.setAlphaF(0.14 * p);
+            painter.fillPath(path, lift);
+        } else if (isStatus) {
+            QColor lift(255, 255, 255);
+            lift.setAlphaF(0.18 * p);
+            painter.fillPath(path, lift);
+        } else if (isDanger) {
+            QColor tint(229, 72, 77);
+            tint.setAlphaF((dark ? 0.16 : 0.10) * p);
+            painter.fillPath(path, tint);
+        } else {
+            QColor lift = dark ? QColor(255, 255, 255) : QColor(15, 23, 42);
+            lift.setAlphaF((isGhost ? (dark ? 0.085 : 0.055) : (dark ? 0.075 : 0.048)) * p);
+            painter.fillPath(path, lift);
+
+            if (!isGhost && !isSectionHdr) {
+                QColor bCol = dark ? QColor(112, 118, 128) : QColor(148, 160, 176);
+                bCol.setAlphaF(0.80 * p);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(bCol, 1.0));
+                painter.drawPath(path);
+            }
+        }
+    }
+
+    QPointer<QWidget> m_target;
+};
+
+class HoverTransitionManager final : public QObject
+{
+public:
+    explicit HoverTransitionManager(QApplication *app) : QObject(app)
+    {
+        setObjectName(QStringLiteral("uikitHoverTransitionManager"));
+        m_tick.setTimerType(Qt::PreciseTimer);
+        m_tick.setInterval(8);
+        connect(&m_tick, &QTimer::timeout, this, &HoverTransitionManager::step);
+        if (app) app->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const QEvent::Type type = event->type();
+
+        // Automatically apply rounded corners & matching theme chrome to all popup menus (incl. tray menu)
+        if (type == QEvent::Show) {
+            if (auto *menu = qobject_cast<QMenu *>(watched))
+                applyPopupMenuStyle(menu);
+            return false;
+        }
+
+        if (type != QEvent::Enter && type != QEvent::Leave
+            && type != QEvent::HoverEnter && type != QEvent::HoverMove && type != QEvent::HoverLeave
+            && type != QEvent::MouseMove && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonRelease
+            && type != QEvent::FocusIn && type != QEvent::FocusOut
+            && type != QEvent::Hide && type != QEvent::EnabledChange) {
+            return false;
+        }
+
+        if (animationLevel() == AnimationLevel::Off) {
+            if (!m_states.isEmpty()) clearAll();
+            return false;
+        }
+
+        QWidget *target = resolveTarget(watched);
+        if (!target) return false;
+
+        if (type == QEvent::Hide || type == QEvent::EnabledChange) {
+            if (!target->isVisible() || !target->isEnabled()) {
+                auto it = m_states.find(target);
+                if (it != m_states.end()) {
+                    it->targetOuter = 0.0;
+                    it->targetSub = 0.0;
+                    it->targetTab = -1;
+                    if (it->overlay) {
+                        it->overlay->outerProgress = 0.0;
+                        it->overlay->subProgress = 0.0;
+                        it->overlay->tabProgress.clear();
+                        it->overlay->syncVisibility();
+                    }
+                }
+            }
+            return false;
+        }
+
+        if (type == QEvent::FocusIn || type == QEvent::FocusOut
+            || type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease) {
+            auto it = m_states.find(target);
+            if (it != m_states.end() && it->overlay && it->overlay->isVisible())
+                it->overlay->update();
+            return false;
+        }
+
+        const QPoint globalPos = QCursor::pos();
+        const QPoint localPos = target->mapFromGlobal(globalPos);
+        const bool isSubLeave = (watched != target)
+                                && (type == QEvent::Leave || type == QEvent::HoverLeave);
+        const bool insideTarget = (isSubLeave || (type != QEvent::Leave && type != QEvent::HoverLeave))
+                                  && target->rect().contains(localPos);
+
+        if (auto *tabBar = qobject_cast<QTabBar *>(target)) {
+            const int hoveredIdx = insideTarget ? tabBar->tabAt(localPos) : -1;
+            const int targetIdx = (hoveredIdx >= 0 && hoveredIdx != tabBar->currentIndex())
+                                      ? hoveredIdx : -1;
+            ensureState(target).targetTab = targetIdx;
+            ensureTicking();
+            return false;
+        }
+
+        AnimState &st = ensureState(target);
+        st.targetOuter = insideTarget ? 1.0 : 0.0;
+        if (auto *combo = qobject_cast<QComboBox *>(target)) {
+            const bool inArrow = insideTarget && comboDropDownInsetRect(combo).contains(localPos);
+            st.targetSub = inArrow ? 1.0 : 0.0;
+            if (inArrow && st.overlay) st.overlay->subPart = 1;
+        } else if (auto *spin = qobject_cast<QAbstractSpinBox *>(target)) {
+            const bool inUp = insideTarget && spinButtonInsetRect(spin, true).contains(localPos);
+            const bool inDown = insideTarget && !inUp && spinButtonInsetRect(spin, false).contains(localPos);
+            st.targetSub = (inUp || inDown) ? 1.0 : 0.0;
+            if (st.overlay && (inUp || inDown))
+                st.overlay->subPart = inUp ? 1 : 2;
+        } else {
+            st.targetSub = 0.0;
+        }
+        ensureTicking();
+        return false;
+    }
+
+private:
+    struct AnimState {
+        QPointer<HoverOverlay> overlay;
+        qreal targetOuter = 0.0;
+        qreal targetSub = 0.0;
+        int targetTab = -1;
+    };
+
+    static QWidget *resolveTarget(QObject *watched)
+    {
+        auto *w = qobject_cast<QWidget *>(watched);
+        if (!w) return nullptr;
+        if (w->objectName() == QLatin1String("uikitHoverOverlay"))
+            return nullptr;
+
+        // Treat inner QLineEdit of QComboBox / QAbstractSpinBox as part of the parent control
+        if (auto *edit = qobject_cast<QLineEdit *>(w)) {
+            if (auto *combo = qobject_cast<QComboBox *>(edit->parentWidget()))
+                return combo->isEnabled() ? combo : nullptr;
+            if (auto *spin = qobject_cast<QAbstractSpinBox *>(edit->parentWidget()))
+                return spin->isEnabled() ? spin : nullptr;
+            return edit->isEnabled() ? edit : nullptr;
+        }
+        if (auto *btn = qobject_cast<QPushButton *>(w)) {
+            if (!btn->isEnabled()) return nullptr;
+            const QString role = btn->property("role").toString();
+            if (role == QLatin1String("iconButton") || role == QLatin1String("circleIconButton"))
+                return nullptr;
+            if (!btn->mask().isEmpty()) return nullptr;
+            return btn;
+        }
+        if (auto *tb = qobject_cast<QToolButton *>(w)) {
+            if (!tb->isEnabled()) return nullptr;
+            if (qobject_cast<QLineEdit *>(tb->parentWidget())) return nullptr;
+            return tb;
+        }
+        if (qobject_cast<QComboBox *>(w) || qobject_cast<QAbstractSpinBox *>(w)
+            || qobject_cast<QTabBar *>(w) || qobject_cast<QSplitterHandle *>(w)) {
+            return w->isEnabled() ? w : nullptr;
+        }
+        return nullptr;
+    }
+
+    AnimState &ensureState(QWidget *target)
+    {
+        auto it = m_states.find(target);
+        if (it == m_states.end()) {
+            AnimState st;
+            auto *existing = static_cast<HoverOverlay *>(target->findChild<QWidget *>(
+                QStringLiteral("uikitHoverOverlay"), Qt::FindDirectChildrenOnly));
+            st.overlay = existing ? existing : new HoverOverlay(target);
+            if (!existing) {
+                connect(target, &QObject::destroyed, this, [this, target] {
+                    m_states.remove(target);
+                });
+            }
+            it = m_states.insert(target, st);
+        } else if (!it->overlay) {
+            it->overlay = new HoverOverlay(target);
+        }
+        return *it;
+    }
+
+    void ensureTicking()
+    {
+        if (!m_tick.isActive()) {
+            m_clock.start();
+            m_tick.start();
+        }
+    }
+
+    void clearAll()
+    {
+        m_tick.stop();
+        for (auto it = m_states.begin(); it != m_states.end(); ++it) {
+            if (it->overlay) {
+                it->overlay->outerProgress = 0.0;
+                it->overlay->subProgress = 0.0;
+                it->overlay->tabProgress.clear();
+                it->overlay->syncVisibility();
+            }
+        }
+        m_states.clear();
+    }
+
+    void step()
+    {
+        if (animationLevel() == AnimationLevel::Off) {
+            clearAll();
+            return;
+        }
+        const qreal dtSec = m_clock.isValid()
+            ? qBound(0.002, m_clock.restart() / 1000.0, 0.05)
+            : 0.008;
+        const bool full = (animationLevel() == AnimationLevel::Full);
+        const qreal alphaIn = 1.0 - std::exp(-(full ? 22.0 : 34.0) * dtSec);
+        const qreal alphaOut = 1.0 - std::exp(-(full ? 14.0 : 24.0) * dtSec);
+
+        for (auto it = m_states.begin(); it != m_states.end(); ) {
+            QWidget *target = it.key();
+            HoverOverlay *ov = it->overlay.data();
+            if (!target || !ov) {
+                it = m_states.erase(it);
+                continue;
+            }
+            bool active = false;
+
+            // Keep outer/sub synced with real pointer in case Leave was swallowed by a popup/child
+            if (it->targetOuter > 0.0 || it->targetSub > 0.0 || it->targetTab >= 0) {
+                const QPoint local = target->mapFromGlobal(QCursor::pos());
+                if (!target->isVisible() || !target->rect().contains(local)) {
+                    it->targetOuter = 0.0;
+                    it->targetSub = 0.0;
+                    it->targetTab = -1;
+                } else if (auto *combo = qobject_cast<QComboBox *>(target)) {
+                    const bool inArrow = comboDropDownInsetRect(combo).contains(local);
+                    it->targetSub = inArrow ? 1.0 : 0.0;
+                    if (inArrow) ov->subPart = 1;
+                } else if (auto *spin = qobject_cast<QAbstractSpinBox *>(target)) {
+                    const bool inUp = spinButtonInsetRect(spin, true).contains(local);
+                    const bool inDown = !inUp && spinButtonInsetRect(spin, false).contains(local);
+                    it->targetSub = (inUp || inDown) ? 1.0 : 0.0;
+                    if (inUp || inDown) ov->subPart = inUp ? 1 : 2;
+                } else if (auto *tabBar = qobject_cast<QTabBar *>(target)) {
+                    const int idx = tabBar->tabAt(local);
+                    it->targetTab = (idx >= 0 && idx != tabBar->currentIndex()) ? idx : -1;
+                }
+            }
+
+            if (auto *tabBar = qobject_cast<QTabBar *>(target)) {
+                Q_UNUSED(tabBar);
+                if (it->targetTab >= 0 && !ov->tabProgress.contains(it->targetTab))
+                    ov->tabProgress.insert(it->targetTab, 0.0);
+                for (auto ti = ov->tabProgress.begin(); ti != ov->tabProgress.end(); ) {
+                    const qreal goal = (ti.key() == it->targetTab) ? 1.0 : 0.0;
+                    const qreal diff = goal - ti.value();
+                    if (std::abs(diff) < 0.008) {
+                        if (goal == 0.0) {
+                            ti = ov->tabProgress.erase(ti);
+                            continue;
+                        }
+                        ti.value() = goal;
+                    } else {
+                        ti.value() += diff * (diff > 0 ? alphaIn : alphaOut);
+                        active = true;
+                    }
+                    ++ti;
+                }
+            } else {
+                const qreal odiff = it->targetOuter - ov->outerProgress;
+                if (std::abs(odiff) < 0.008) ov->outerProgress = it->targetOuter;
+                else {
+                    ov->outerProgress += odiff * (odiff > 0 ? alphaIn : alphaOut);
+                    active = true;
+                }
+                const qreal sdiff = it->targetSub - ov->subProgress;
+                if (std::abs(sdiff) < 0.008) {
+                    ov->subProgress = it->targetSub;
+                    if (ov->subProgress <= 0.004) ov->subPart = 0;
+                } else {
+                    ov->subProgress += sdiff * (sdiff > 0 ? alphaIn : alphaOut);
+                    active = true;
+                }
+            }
+
+            ov->syncVisibility();
+            if (!active && ov->outerProgress <= 0.004 && ov->subProgress <= 0.004
+                && ov->tabProgress.isEmpty()) {
+                it = m_states.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        if (m_states.isEmpty()) m_tick.stop();
+    }
+
+    QHash<QWidget *, AnimState> m_states;
+    QElapsedTimer m_clock;
+    QTimer m_tick;
+};
+
+} // namespace
+
+void installSmoothHover(QApplication *app)
+{
+    if (!app) return;
+    if (app->findChild<QObject *>(QStringLiteral("uikitHoverTransitionManager"),
+                                  Qt::FindDirectChildrenOnly))
+        return;
+    new HoverTransitionManager(app);
+}
+
 class TabTransitionOverlay final : public QWidget
 {
 public:
@@ -1022,6 +1685,119 @@ void installAnimatedTabWidget(QTabWidget *tabs)
     new TabTransitionOverlay(tabs, stack);
 }
 
+class TableZoomGuard final : public QObject
+{
+public:
+    explicit TableZoomGuard(QApplication *app) : QObject(app)
+    {
+        setObjectName(QStringLiteral("uikitTableZoomGuard"));
+        if (app) app->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::Wheel)
+            return false;
+        auto *we = static_cast<QWheelEvent *>(event);
+        if (!we->modifiers().testFlag(Qt::ControlModifier))
+            return false;
+        const int delta = we->angleDelta().y();
+        if (delta == 0)
+            return false;
+
+        auto *w = qobject_cast<QWidget *>(watched);
+        QTableView *table = nullptr;
+        while (w) {
+            if (auto *tv = qobject_cast<QTableView *>(w)) {
+                table = tv;
+                break;
+            }
+            w = w->parentWidget();
+        }
+        if (!table)
+            return false;
+
+        // Preserve photo hover preview resize on marked photo-path columns (e.g. m_table col 7).
+        const QVariant hoverColVar = table->property("uikitPhotoHoverColumn");
+        if (hoverColVar.isValid() && table->viewport()) {
+            const int hoverCol = hoverColVar.toInt();
+            const QPoint vpPos = table->viewport()->mapFromGlobal(we->globalPosition().toPoint());
+            if (table->viewport()->rect().contains(vpPos)) {
+                const QModelIndex idx = table->indexAt(vpPos);
+                if (idx.isValid() && idx.column() == hoverCol
+                    && !idx.data(Qt::DisplayRole).toString().trimmed().isEmpty()) {
+                    return false;
+                }
+            }
+        }
+
+        static constexpr int kStops[] = {70, 80, 90, 100, 110, 120, 130, 145, 160};
+        constexpr int kCount = int(sizeof(kStops) / sizeof(kStops[0]));
+
+        if (!table->property("uikitTableZoomPercent").isValid()) {
+            qreal basePt = table->font().pointSizeF();
+            if (basePt <= 0.0) basePt = QApplication::font().pointSizeF();
+            if (basePt <= 0.0) basePt = 9.0;
+            const int baseRowH = qMax(20, table->verticalHeader()->defaultSectionSize());
+            const int baseHeaderH = qMax(24, table->horizontalHeader()->minimumHeight());
+            table->setProperty("uikitTableZoomPercent", 100);
+            table->setProperty("uikitTableBaseFontPt", basePt);
+            table->setProperty("uikitTableBaseRowH", baseRowH);
+            table->setProperty("uikitTableBaseHeaderH", baseHeaderH);
+        }
+
+        const int curPct = table->property("uikitTableZoomPercent").toInt();
+        int nearest = 3; // 100%
+        int bestDiff = qAbs(curPct - kStops[nearest]);
+        for (int i = 0; i < kCount; ++i) {
+            const int diff = qAbs(curPct - kStops[i]);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                nearest = i;
+            }
+        }
+        const int nextIdx = qBound(0, nearest + (delta > 0 ? 1 : -1), kCount - 1);
+        const int nextPct = kStops[nextIdx];
+        if (nextPct == curPct) {
+            we->accept();
+            return true;
+        }
+
+        const qreal basePt = table->property("uikitTableBaseFontPt").toReal();
+        const int baseRowH = table->property("uikitTableBaseRowH").toInt();
+        const int baseHeaderH = table->property("uikitTableBaseHeaderH").toInt();
+
+        QFont f = table->font();
+        f.setPointSizeF(qMax(6.5, basePt * nextPct / 100.0));
+        table->setFont(f);
+        table->horizontalHeader()->setFont(f);
+        table->horizontalHeader()->setMinimumHeight(qMax(20, qRound(baseHeaderH * nextPct / 100.0)));
+
+        const int rowH = qMax(20, qRound(baseRowH * nextPct / 100.0));
+        table->verticalHeader()->setDefaultSectionSize(rowH);
+        if (table->model() && table->model()->rowCount() <= 5000) {
+            for (int r = 0; r < table->model()->rowCount(); ++r) {
+                const auto mode = table->verticalHeader()->sectionResizeMode(r);
+                if (mode == QHeaderView::Interactive || mode == QHeaderView::Fixed)
+                    table->setRowHeight(r, rowH);
+            }
+        }
+
+        const int iconPx = qMax(12, qRound(16.0 * nextPct / 100.0));
+        table->setIconSize(QSize(iconPx, iconPx));
+        table->setProperty("uikitTableZoomPercent", nextPct);
+        table->doItemsLayout();
+        if (table->viewport()) table->viewport()->update();
+
+        QToolTip::showText(we->globalPosition().toPoint(),
+                           QStringLiteral("表格视图：%1%").arg(nextPct),
+                           table, QRect(), 900);
+        we->accept();
+        return true;
+    }
+};
+
 void installWheelFocusGuard(QApplication *app)
 {
     if (!app) return;
@@ -1029,6 +1805,15 @@ void installWheelFocusGuard(QApplication *app)
                                   Qt::FindDirectChildrenOnly))
         return;
     new WheelFocusGuard(app);
+}
+
+void installTableZoom(QApplication *app)
+{
+    if (!app) return;
+    if (app->findChild<QObject *>(QStringLiteral("uikitTableZoomGuard"),
+                                  Qt::FindDirectChildrenOnly))
+        return;
+    new TableZoomGuard(app);
 }
 
 class TabAlertOverlay final : public QWidget
@@ -1245,8 +2030,12 @@ void setTabAlert(QTabBar *tabBar, int index, bool active, const QString &tooltip
                                      Qt::FindDirectChildrenOnly));
     if (!overlay) overlay = new TabAlertOverlay(tabBar);
     overlay->setAlert(index, active);
-    if (!tooltip.isEmpty() || !active)
-        tabBar->setTabToolTip(index, active ? tooltip : QString());
+    if (!tooltip.isNull()) {
+        if (!tooltip.isEmpty())
+            tabBar->setTabToolTip(index, active ? tooltip : QString());
+        else if (!active)
+            tabBar->setTabToolTip(index, QString());
+    }
 }
 
 void configureTable(QTableWidget *table, const QVector<ColumnSpec> &specs, bool checkable)

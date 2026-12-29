@@ -34,7 +34,6 @@ settings.json
 .proofs/
 .proof-inbox/
 .face-index.json
-web-tls/
 face-models/
 face-runtime/
 __pycache__/

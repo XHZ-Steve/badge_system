@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "backupmanager.h"
 #include "uikit.h"
 
 #include <QAction>
@@ -74,6 +75,8 @@ void MainWindow::setupSystemTray()
                                    .arg(m_role == 0 ? QStringLiteral("管理端")
                                                     : QStringLiteral("登记端")));
         auto *menu = new QMenu(this);
+        menu->setObjectName(QStringLiteral("trayContextMenu"));
+        UiKit::applyPopupMenuStyle(menu);
         QAction *restore = menu->addAction(QStringLiteral("显示主窗口"));
         QAction *settings = menu->addAction(QStringLiteral("打开设置"));
         menu->addSeparator();
@@ -153,6 +156,8 @@ bool MainWindow::setAutoStartEnabled(bool enabled, QString *error)
         || m_closeToTrayCheck->isChecked() != m_closeToTray
         || m_autoStartCheck->isChecked() != m_autoStart
         || normalizedPath(m_databaseDirEdit->text()) != normalizedPath(m_databaseDir)
+        || (m_backupIntervalSpin && m_backupIntervalSpin->value() != m_backupIntervalHours)
+        || (m_backupMaxSizeSpin && m_backupMaxSizeSpin->value() != m_backupMaxSizeMb)
         || qRound(m_cardPriceSpin->value() * 100.0) != m_cardPriceCents
         || qRound(m_shellPriceSpin->value() * 100.0) != m_shellPriceCents
         || qRound(m_ropePriceSpin->value() * 100.0) != m_ropePriceCents
@@ -192,6 +197,8 @@ void MainWindow::restoreSettingsEditors()
     m_closeToTrayCheck->setChecked(m_closeToTray);
     m_autoStartCheck->setChecked(m_autoStart);
     m_databaseDirEdit->setText(QDir::toNativeSeparators(m_databaseDir));
+    if (m_backupIntervalSpin) m_backupIntervalSpin->setValue(m_backupIntervalHours);
+    if (m_backupMaxSizeSpin) m_backupMaxSizeSpin->setValue(m_backupMaxSizeMb);
     m_cardPriceSpin->setValue(m_cardPriceCents / 100.0);
     m_shellPriceSpin->setValue(m_shellPriceCents / 100.0);
     m_ropePriceSpin->setValue(m_ropePriceCents / 100.0);
@@ -261,7 +268,23 @@ void MainWindow::loadSettings()
     m_photoPriceCents = readPrice("photo_price_cents", 500);
     m_deleteTaskPassword = obj.value(QStringLiteral("delete_task_password")).toString();
     m_requireClientConfirm = obj.value(QStringLiteral("require_client_confirm")).toBool(false);
+    m_slaveAliases.clear();
+    const QJsonObject aliasObj = obj.value(QStringLiteral("slave_aliases")).toObject();
+    for (auto it = aliasObj.constBegin(); it != aliasObj.constEnd(); ++it) {
+        const QString key = it.key().trimmed();
+        const QString val = it.value().toString().trimmed();
+        if (!key.isEmpty() && !val.isEmpty())
+            m_slaveAliases.insert(key, val);
+    }
     m_databaseDir = obj.value(QStringLiteral("database_directory")).toString().trimmed();
+    m_backupIntervalHours = qBound(
+        1,
+        obj.value(QStringLiteral("backup_interval_hours")).toInt(BackupManager::kDefaultBackupIntervalHours),
+        168);
+    m_backupMaxSizeMb = qBound(
+        10,
+        obj.value(QStringLiteral("backup_max_size_mb")).toInt(BackupManager::kDefaultBackupMaxSizeMb),
+        10240);
     m_trayEnabled = obj.value(QStringLiteral("tray_enabled")).toBool(true);
     m_closeToTray = obj.value(QStringLiteral("close_to_tray")).toBool(true);
     m_autoStart = obj.value(QStringLiteral("auto_start")).toBool(false);
@@ -284,7 +307,15 @@ void MainWindow::saveSettings()
     obj[QStringLiteral("photo_price_cents")] = m_photoPriceCents;
     obj[QStringLiteral("delete_task_password")] = m_deleteTaskPassword;
     obj[QStringLiteral("require_client_confirm")] = m_requireClientConfirm;
+    QJsonObject aliasObj;
+    for (auto it = m_slaveAliases.constBegin(); it != m_slaveAliases.constEnd(); ++it) {
+        if (!it.key().trimmed().isEmpty() && !it.value().trimmed().isEmpty())
+            aliasObj.insert(it.key(), it.value());
+    }
+    obj[QStringLiteral("slave_aliases")] = aliasObj;
     obj[QStringLiteral("database_directory")] = m_databaseDir;
+    obj[QStringLiteral("backup_interval_hours")] = m_backupIntervalHours;
+    obj[QStringLiteral("backup_max_size_mb")] = m_backupMaxSizeMb;
     obj[QStringLiteral("tray_enabled")] = m_trayEnabled;
     obj[QStringLiteral("close_to_tray")] = m_closeToTray;
     obj[QStringLiteral("auto_start")] = m_autoStart;
@@ -740,7 +771,39 @@ void MainWindow::buildSettingsPage()
         pathLayout->addWidget(browseDatabaseDirBtn);
         pathLayout->addWidget(resetDatabaseDirBtn);
         storageForm->addRow(QStringLiteral("数据库目录"), pathRow);
+
+        auto *backupRow = new QWidget;
+        auto *backupLayout = new QHBoxLayout(backupRow);
+        backupLayout->setContentsMargins(0, 0, 0, 0);
+        backupLayout->setSpacing(8);
+        backupLayout->addWidget(new QLabel(QStringLiteral("备份间隔")));
+        m_backupIntervalSpin = new QSpinBox;
+        m_backupIntervalSpin->setRange(1, 168);
+        m_backupIntervalSpin->setSuffix(QStringLiteral(" 小时"));
+        m_backupIntervalSpin->setValue(m_backupIntervalHours);
+        m_backupIntervalSpin->setMinimumWidth(96);
+        m_backupIntervalSpin->setToolTip(QStringLiteral("默认每 6 小时自动备份一次数据库"));
+        backupLayout->addWidget(m_backupIntervalSpin);
+
+        backupLayout->addSpacing(8);
+        backupLayout->addWidget(new QLabel(QStringLiteral("大小限制")));
+        m_backupMaxSizeSpin = new QSpinBox;
+        m_backupMaxSizeSpin->setRange(10, 10240);
+        m_backupMaxSizeSpin->setSingleStep(50);
+        m_backupMaxSizeSpin->setSuffix(QStringLiteral(" MB"));
+        m_backupMaxSizeSpin->setValue(m_backupMaxSizeMb);
+        m_backupMaxSizeSpin->setMinimumWidth(112);
+        m_backupMaxSizeSpin->setToolTip(QStringLiteral("超出上限时仅自动清理最早的自动备份，手动备份永不自动删除"));
+        backupLayout->addWidget(m_backupMaxSizeSpin);
+
+        backupLayout->addStretch(1);
+        auto *manageBackupsBtn = new QPushButton(QStringLiteral("管理备份…"));
+        UiKit::setTabStop(manageBackupsBtn, false);
+        backupLayout->addWidget(manageBackupsBtn);
+        storageForm->addRow(QStringLiteral("自动备份"), backupRow);
         sections.append(storageSec);
+
+        connect(manageBackupsBtn, &QPushButton::clicked, this, &MainWindow::onBackupManager);
 
         connect(browseDatabaseDirBtn, &QPushButton::clicked, this, [this] {
             const QString start = m_databaseDirEdit->text().trimmed().isEmpty()
@@ -901,6 +964,8 @@ void MainWindow::buildSettingsPage()
         connect(m_deleteTaskPasswordEdit, &QLineEdit::textChanged, this, onSettingEdited);
         connect(m_requireClientConfirmCheck, &QCheckBox::toggled, this, onSettingEdited);
         connect(m_databaseDirEdit, &QLineEdit::textChanged, this, onSettingEdited);
+        connect(m_backupIntervalSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, onSettingEdited);
+        connect(m_backupMaxSizeSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, onSettingEdited);
         connect(m_cardPriceSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, onSettingEdited);
         connect(m_shellPriceSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, onSettingEdited);
         connect(m_ropePriceSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, onSettingEdited);
@@ -938,6 +1003,8 @@ void MainWindow::buildSettingsPage()
             m_trayEnabled = m_trayEnabledCheck->isChecked();
             m_closeToTray = m_closeToTrayCheck->isChecked();
             m_autoStart = requestedAutoStart;
+            if (m_backupIntervalSpin) m_backupIntervalHours = m_backupIntervalSpin->value();
+            if (m_backupMaxSizeSpin) m_backupMaxSizeMb = m_backupMaxSizeSpin->value();
             m_cardPriceCents = qRound(m_cardPriceSpin->value() * 100.0);
             m_shellPriceCents = qRound(m_shellPriceSpin->value() * 100.0);
             m_ropePriceCents = qRound(m_ropePriceSpin->value() * 100.0);
@@ -979,6 +1046,14 @@ void MainWindow::buildSettingsPage()
             applyWindowBackdrop(bd);
             applyTraySettings();
             saveSettings();
+            if (!m_dbPath.isEmpty()) {
+                const QString backupDir = QDir(QFileInfo(m_dbPath).absolutePath())
+                                              .filePath(QStringLiteral(".backups"));
+                const QString dbBase = QFileInfo(m_dbPath).completeBaseName();
+                BackupManager::pruneAutoBackups(
+                    backupDir, dbBase, qint64(m_backupMaxSizeMb) * 1024LL * 1024LL);
+                ensureScheduledDatabaseBackup();
+            }
             if (m_netServer) m_netServer->broadcast(paymentConfigMessage());
             logOperation(QStringLiteral("保存设置"),
                          QStringLiteral("主题=%1 背景=%2")

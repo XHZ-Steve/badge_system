@@ -52,14 +52,14 @@ ProofUploadServer::~ProofUploadServer()
 }
 
 bool ProofUploadServer::start(const QString &clientId, const QString &clientName,
-                              const QString &databaseDir, const QString &registrationUrl)
+                              const QString &databaseDir, const QString &masterHost)
 {
     stop();
     m_clientId = clientId.trimmed().isEmpty()
         ? QUuid::createUuid().toString(QUuid::WithoutBraces) : clientId.trimmed();
     m_clientName = clientName.trimmed().isEmpty() ? QStringLiteral("登记端") : clientName.trimmed();
     m_databaseDir = databaseDir;
-    m_registrationUrl = registrationUrl.trimmed();
+    m_masterHost = masterHost.trimmed();
     m_token = QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
 
     if (!m_discovery->bind(QHostAddress::AnyIPv4, DiscoveryPort,
@@ -123,10 +123,8 @@ void ProofUploadServer::onDiscoveryReadyRead()
         response.insert(QStringLiteral("name"), m_clientName);
         response.insert(QStringLiteral("port"), int(uploadPort()));
         response.insert(QStringLiteral("token"), m_token);
-        response.insert(QStringLiteral("registration_url"), m_registrationUrl);
-        const QUrl regUrl(m_registrationUrl);
-        if (!regUrl.host().isEmpty()) {
-            response.insert(QStringLiteral("master_host"), regUrl.host());
+        if (!m_masterHost.isEmpty()) {
+            response.insert(QStringLiteral("master_host"), m_masterHost);
             response.insert(QStringLiteral("mobile_port"), 17896);
         }
         m_discovery->writeDatagram(QJsonDocument(response).toJson(QJsonDocument::Compact),

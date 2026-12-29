@@ -11,6 +11,7 @@
 #include <QSlider>
 #include <QStyle>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <utility>
 
 class CenteredZoomSlider : public QSlider
@@ -218,10 +219,117 @@ void BadgeZoomOverlay::setExpanded(bool expanded, bool animated)
     m_opacityAnimation->start();
 }
 
+AnimatedBadgePreviewLabel::AnimatedBadgePreviewLabel(QWidget *parent) : QLabel(parent)
+{
+    m_enterAnim = new QVariantAnimation(this);
+    m_enterAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_enterAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+        m_enterProgress = v.toReal();
+        update();
+    });
+    connect(m_enterAnim, &QVariantAnimation::finished, this, [this] {
+        m_enterProgress = 1.0;
+        update();
+    });
+}
+
+void AnimatedBadgePreviewLabel::playEnterAnimation()
+{
+    m_enterAnim->stop();
+    const int dur = qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH")
+        ? 0
+        : UiKit::scaledDuration(240, 130);
+    if (dur <= 0) {
+        m_enterProgress = 1.0;
+        update();
+        return;
+    }
+    m_enterProgress = 0.0;
+    m_enterAnim->setDuration(dur);
+    m_enterAnim->setStartValue(0.0);
+    m_enterAnim->setEndValue(1.0);
+    m_enterAnim->start();
+    update();
+}
+
+void AnimatedBadgePreviewLabel::resetEnterAnimation()
+{
+    m_enterAnim->stop();
+    m_enterProgress = 1.0;
+    update();
+}
+
+void AnimatedBadgePreviewLabel::paintEvent(QPaintEvent *event)
+{
+    const qreal p = qBound(0.0, m_enterProgress, 1.0);
+    if (p >= 0.999) {
+        QLabel::paintEvent(event);
+        return;
+    }
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const qreal liftPx = (UiKit::animationLevel() == UiKit::AnimationLevel::Full) ? 26.0 : 14.0;
+    const qreal dy = (1.0 - p) * liftPx;
+    painter.setOpacity(p);
+    painter.translate(0.0, dy);
+
+    const QPixmap pm = pixmap();
+    if (!pm.isNull()) {
+        const QSizeF sz = pm.deviceIndependentSize();
+        qreal x = 0.0, y = 0.0;
+        if (alignment() & Qt::AlignHCenter) x = (width() - sz.width()) / 2.0;
+        else if (alignment() & Qt::AlignRight) x = width() - sz.width();
+        if (alignment() & Qt::AlignVCenter) y = (height() - sz.height()) / 2.0;
+        else if (alignment() & Qt::AlignBottom) y = height() - sz.height();
+        painter.drawPixmap(QRectF(x, y, sz.width(), sz.height()), pm, QRectF(pm.rect()));
+    } else if (!text().isEmpty()) {
+        painter.setFont(font());
+        painter.setPen(palette().color(QPalette::WindowText));
+        painter.drawText(rect(), int(alignment()) | Qt::TextWordWrap, text());
+    }
+}
+
 BadgeTransformPreview::BadgeTransformPreview(QWidget *parent) : QLabel(parent)
 {
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
+    m_enterAnim = new QVariantAnimation(this);
+    m_enterAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_enterAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+        m_enterProgress = v.toReal();
+        update();
+    });
+    connect(m_enterAnim, &QVariantAnimation::finished, this, [this] {
+        m_enterProgress = 1.0;
+        update();
+    });
+}
+
+void BadgeTransformPreview::playEnterAnimation()
+{
+    m_enterAnim->stop();
+    const int dur = qEnvironmentVariableIsSet("BADGE_UI_PREVIEW_PATH")
+        ? 0
+        : UiKit::scaledDuration(240, 130);
+    if (dur <= 0) {
+        m_enterProgress = 1.0;
+        update();
+        return;
+    }
+    m_enterProgress = 0.0;
+    m_enterAnim->setDuration(dur);
+    m_enterAnim->setStartValue(0.0);
+    m_enterAnim->setEndValue(1.0);
+    m_enterAnim->start();
+    update();
+}
+
+void BadgeTransformPreview::resetEnterAnimation()
+{
+    m_enterAnim->stop();
+    m_enterProgress = 1.0;
+    update();
 }
 
 void BadgeTransformPreview::setCanvasTransform(const QRect &rect, const QSize &canvas)
@@ -248,30 +356,55 @@ void BadgeTransformPreview::setElementCallback(std::function<void(BadgeElement, 
 
 void BadgeTransformPreview::paintEvent(QPaintEvent *event)
 {
-    QLabel::paintEvent(event);
-    if (!m_transformSelected || pixmap().isNull() || !m_canvas.isValid()) return;
-    const QRectF box = displayRect(m_rect);
+    Q_UNUSED(event);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const auto area = imageRect();
-    painter.setPen(QPen(QColor(70, 220, 220), 1));
-    if (m_snap.x() >= 0) {
-        const auto x = area.x() + area.width() * m_snap.x() / m_canvas.width();
-        painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    // 胸卡制作预览底色跟随当前主题背景色（亮色纯白，暗色 #1e1e1e），任何缩放比例下都不出现灰底框。
+    painter.fillRect(rect(), palette().color(QPalette::Window));
+
+    const qreal p = qBound(0.0, m_enterProgress, 1.0);
+    const qreal liftPx = (UiKit::animationLevel() == UiKit::AnimationLevel::Full) ? 26.0 : 14.0;
+    const qreal dy = (1.0 - p) * liftPx;
+
+    painter.save();
+    painter.setOpacity(p);
+    painter.translate(0.0, dy);
+
+    const QPixmap pm = pixmap();
+    if (!pm.isNull()) {
+        painter.drawPixmap(imageRect(), pm, QRectF(pm.rect()));
+    } else if (!text().isEmpty()) {
+        painter.setFont(font());
+        painter.setPen(UiKit::isDarkPalette(this)
+                           ? QColor(QStringLiteral("#8a8a8a"))
+                           : QColor(QStringLiteral("#6e6e6e")));
+        painter.drawText(rect(), int(alignment()) | Qt::TextWordWrap, text());
     }
-    if (m_snap.y() >= 0) {
-        const auto y = area.y() + area.height() * m_snap.y() / m_canvas.height();
-        painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+
+    if (m_transformSelected && !pm.isNull() && m_canvas.isValid()) {
+        const QRectF box = displayRect(m_rect);
+        const auto area = imageRect();
+        painter.setPen(QPen(QColor(70, 220, 220), 1));
+        if (m_snap.x() >= 0) {
+            const auto x = area.x() + area.width() * m_snap.x() / m_canvas.width();
+            painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        }
+        if (m_snap.y() >= 0) {
+            const auto y = area.y() + area.height() * m_snap.y() / m_canvas.height();
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+        }
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(10, 15, 25, 180), 3));
+        painter.drawRect(box);
+        painter.setPen(QPen(QColor(90, 174, 255), 1, Qt::DashLine));
+        painter.drawRect(box);
+        painter.setPen(QPen(QColor(25, 32, 45), 1));
+        painter.setBrush(QColor(235, 246, 255));
+        for (const QPointF &point : handlePoints(box))
+            painter.drawRect(QRectF(point.x() - 4, point.y() - 4, 8, 8));
     }
-    painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(QColor(10, 15, 25, 180), 3));
-    painter.drawRect(box);
-    painter.setPen(QPen(QColor(90, 174, 255), 1, Qt::DashLine));
-    painter.drawRect(box);
-    painter.setPen(QPen(QColor(25, 32, 45), 1));
-    painter.setBrush(QColor(235, 246, 255));
-    for (const QPointF &point : handlePoints(box))
-        painter.drawRect(QRectF(point.x() - 4, point.y() - 4, 8, 8));
+    painter.restore();
 }
 
 void BadgeTransformPreview::mousePressEvent(QMouseEvent *event)

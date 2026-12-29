@@ -33,10 +33,11 @@ def package(build):
                 shutil.copytree(build / name, stage / name)
         (stage / "tools").mkdir()
         shutil.copy2(build / "tools/face_lookup.py", stage / "tools")
-        shutil.copy2(build / "tools/setup-web-camera.ps1", stage / "tools")
         (stage / "face-models").mkdir()
         for name in ("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"):
             shutil.copy2(models / name, stage / "face-models")
+        if (models / "genderage.onnx").is_file():
+            shutil.copy2(models / "genderage.onnx", stage / "face-models")
         resources = stage / "resources"
         resources.mkdir()
         for name in ("住宿.jpg", "走读.jpg", "空白.png"):

@@ -198,6 +198,35 @@ bool RosterStaging::updateStudents(const QMap<int, Student> &students, const QSt
     return true;
 }
 
+bool RosterStaging::updatePhotoOnly(const QMap<int, QString> &photoPaths, const QString &sourceFile)
+{
+    if (photoPaths.isEmpty()) return true;
+    if (!m_db.transaction()) { m_lastError = m_db.lastError().text(); return false; }
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE roster_staging SET photo_path=?,"
+        "matched_source=CASE WHEN trim(matched_source)='' THEN ? ELSE matched_source END,"
+        "matched_at=CASE WHEN trim(matched_at)='' THEN ? ELSE matched_at END "
+        "WHERE id=? AND trim(photo_path)=''"));
+    const QString sourceName = QFileInfo(sourceFile).fileName();
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
+    for (auto it = photoPaths.cbegin(); it != photoPaths.cend(); ++it) {
+        const QString cleanPath = it.value().trimmed();
+        if (cleanPath.isEmpty()) continue;
+        query.addBindValue(cleanPath);
+        query.addBindValue(sourceName);
+        query.addBindValue(now);
+        query.addBindValue(it.key());
+        if (!query.exec()) {
+            m_lastError = query.lastError().text();
+            m_db.rollback();
+            return false;
+        }
+    }
+    if (!m_db.commit()) { m_lastError = m_db.lastError().text(); return false; }
+    return true;
+}
+
 bool RosterStaging::applyReconciliation(const RosterReconciliation &result,
                                         const QString &sourceFile)
 {

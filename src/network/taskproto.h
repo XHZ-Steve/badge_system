@@ -63,6 +63,8 @@ struct PrintTask {
     QString slaveId;      // 提交该任务的从机标识
     QString submittedAt;  // "yyyy-MM-dd HH:mm:ss"
     QString finishedAt;   // 完成时间
+    bool pickedUp = false; // 胸卡是否已被取走 (仅已完成任务使用)
+    QString pickedUpAt;    // 取走时间 "yyyy-MM-dd HH:mm:ss"
 };
 
 QString typeId(Type t);
@@ -99,7 +101,9 @@ QJsonObject makeSubmitTask(const PrintTask &t);
 QJsonObject makeAckTask(const QString &taskKey, bool ok,
                         const QString &status, const QString &error = QString());
 QJsonObject makeTaskStatus(const QString &taskKey, const QString &status,
-                           const QString &finishedAt);
+                           const QString &finishedAt,
+                           bool pickedUp = false,
+                           const QString &pickedUpAt = QString());
 QJsonObject makePaymentConfig(int cardCents, int shellCents,
                               int ropeCents, int photoCents,
                               const QString &deletePassword = QString());

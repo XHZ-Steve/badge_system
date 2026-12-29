@@ -19,6 +19,7 @@ import numpy as np
 
 DETECTOR = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER = "face_recognition_sface_2021dec.onnx"
+GENDER_MODEL = "genderage.onnx"
 MIN_SIMILARITY = 0.45
 MIN_MARGIN = 0.08
 FIELDS = ("id", "name", "department", "class_name", "gender", "boarding", "photo_path")
@@ -129,7 +130,8 @@ def photos(database):
         )]
 
 
-def update_index(database, encoder, *, read_only=False, progress=None, include_photo_path=False):
+def update_index(database, encoder, *, read_only=False, progress=None, include_photo_path=False,
+                 collect_hashes=False):
     index = database.with_name(".face-index.json")
     previous = {}
     compatible = False
@@ -149,6 +151,9 @@ def update_index(database, encoder, *, read_only=False, progress=None, include_p
     roster = photos(database)
     total = len(roster)
     next_report = 0.0
+    hash_by_norm = {}
+    students_by_norm = {}
+    students_by_hash = {}
 
     def report(done):
         nonlocal next_report
@@ -164,6 +169,10 @@ def update_index(database, encoder, *, read_only=False, progress=None, include_p
         path = Path(original_path)
         if not path.is_absolute():
             path = database.parent / path
+        norm_key = os.path.normcase(os.path.abspath(str(path)))
+        student_with_path = dict(student, photo_path=original_path)
+        if collect_hashes:
+            students_by_norm.setdefault(norm_key, []).append(student_with_path)
         try:
             stat = path.stat()
             if stat.st_size > 20 * 1024 * 1024:
@@ -172,17 +181,41 @@ def update_index(database, encoder, *, read_only=False, progress=None, include_p
             stamp = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
             if key not in entries:
                 record = previous.get(key)
-                if (isinstance(record, dict) and record.get("stamp") == stamp and "vector" in record
-                        and (record["vector"] is None or valid_vector(record["vector"]))):
+                has_valid_vec = (
+                    isinstance(record, dict) and record.get("stamp") == stamp
+                    and "vector" in record
+                    and (record["vector"] is None or valid_vector(record["vector"]))
+                )
+                has_hash = (
+                    isinstance(record, dict) and isinstance(record.get("sha256"), str)
+                    and len(record["sha256"]) == 64
+                )
+                if has_valid_vec and (not collect_hashes or has_hash):
                     entries[key] = record
                     reused += 1
                 elif not read_only:
-                    try:
-                        vector = encoder.encode(path.read_bytes())
-                    except (FaceError, cv2.error):
-                        vector = None
-                    entries[key] = {"stamp": stamp, "vector": vector}
-                    processed += 1
+                    raw_bytes = path.read_bytes()
+                    digest = hashlib.sha256(raw_bytes).hexdigest() if collect_hashes else (
+                        record.get("sha256") if has_hash else None
+                    )
+                    if has_valid_vec:
+                        vector = record["vector"]
+                        reused += 1
+                    else:
+                        try:
+                            vector = encoder.encode(raw_bytes)
+                        except (FaceError, cv2.error):
+                            vector = None
+                        processed += 1
+                    new_entry = {"stamp": stamp, "vector": vector}
+                    if digest:
+                        new_entry["sha256"] = digest
+                    entries[key] = new_entry
+            if collect_hashes:
+                digest = entries.get(key, {}).get("sha256")
+                if digest:
+                    hash_by_norm[norm_key] = digest
+                    students_by_hash.setdefault(digest, []).append(student_with_path)
             vector = entries.get(key, {}).get("vector")
             if vector is None:
                 skipped += 1
@@ -204,6 +237,8 @@ def update_index(database, encoder, *, read_only=False, progress=None, include_p
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+    if collect_hashes:
+        return candidates, skipped, students_by_norm, students_by_hash
     return candidates, skipped
 
 
@@ -309,6 +344,229 @@ def live(database, encoder, *, printed_photo=False):
         emit(result)
 
 
+class GenderPredictor:
+    def __init__(self, models, candidates):
+        self.net = None
+        self.male_centroid = None
+        self.female_centroid = None
+        self.method = "none"
+        model_path = models / GENDER_MODEL
+        if model_path.is_file():
+            try:
+                data = model_path.read_bytes()
+                self.net = cv2.dnn.readNetFromONNX(np.frombuffer(data, np.uint8))
+                self.method = "onnx"
+                return
+            except (OSError, cv2.error):
+                self.net = None
+        male_vecs = [v for s, v in candidates if s.get("gender") == "男"]
+        female_vecs = [v for s, v in candidates if s.get("gender") == "女"]
+        if len(male_vecs) >= 5 and len(female_vecs) >= 5:
+            mc = np.asarray(male_vecs, dtype=np.float32).mean(axis=0)
+            fc = np.asarray(female_vecs, dtype=np.float32).mean(axis=0)
+            mn, fn = np.linalg.norm(mc), np.linalg.norm(fc)
+            if mn > 0 and fn > 0:
+                self.male_centroid = mc / mn
+                self.female_centroid = fc / fn
+                self.method = "embedding"
+
+    @property
+    def available(self):
+        return self.method != "none"
+
+    def predict(self, image, face, feature=None):
+        if self.method == "onnx" and self.net is not None:
+            x, y, w, h = (float(v) for v in face[:4])
+            cx, cy = x + w / 2.0, y + h / 2.0
+            side = max(w, h) * 1.5
+            if side <= 1.0:
+                return "", 0.0
+            scale = 96.0 / side
+            matrix = np.array([
+                [scale, 0.0, 48.0 - cx * scale],
+                [0.0, scale, 48.0 - cy * scale],
+            ], dtype=np.float32)
+            crop = cv2.warpAffine(image, matrix, (96, 96), borderValue=0.0)
+            blob = cv2.dnn.blobFromImage(crop, 1.0, (96, 96), (0.0, 0.0, 0.0), swapRB=True)
+            self.net.setInput(blob)
+            out = self.net.forward().ravel()
+            if out.size < 2 or not np.all(np.isfinite(out[:2])):
+                return "", 0.0
+            logits = out[:2].astype(np.float64)
+            shifted = logits - np.max(logits)
+            probs = np.exp(shifted)
+            probs /= np.sum(probs)
+            if probs[1] >= probs[0]:
+                return "男", float(probs[1])
+            return "女", float(probs[0])
+        if self.method == "embedding" and feature is not None:
+            query = np.asarray(feature, dtype=np.float32)
+            m_score = float(query @ self.male_centroid)
+            f_score = float(query @ self.female_centroid)
+            diff = (m_score - f_score) * 10.0
+            prob_male = float(1.0 / (1.0 + np.exp(-np.clip(diff, -20.0, 20.0))))
+            if prob_male >= 0.5:
+                return "男", prob_male
+            return "女", 1.0 - prob_male
+        return "", 0.0
+
+
+def _pick_preferred_student(matches, hint_name):
+    if not matches:
+        return None
+    clean_hint = hint_name.strip()
+    if clean_hint:
+        for student in matches:
+            if str(student.get("name", "")).strip() == clean_hint:
+                return student
+    return matches[0]
+
+
+def analyze_photos(database, encoder, models, payload):
+    raw_items = payload.get("photos", [])
+    predict_gender = bool(payload.get("predict_gender", True))
+    if not isinstance(raw_items, list):
+        raise FaceError("无效的待分析图片列表")
+    photo_requests = []
+    for item in raw_items:
+        if isinstance(item, str):
+            photo_requests.append((item, ""))
+        elif isinstance(item, dict) and isinstance(item.get("path"), str):
+            photo_requests.append((item["path"], str(item.get("name", "")).strip()))
+        else:
+            raise FaceError("无效的待分析图片列表")
+
+    candidates, _, students_by_norm, students_by_hash = update_index(
+        database, encoder, read_only=False,
+        progress=lambda p: emit({"phase": "index", **p}),
+        include_photo_path=True,
+        collect_hashes=True,
+    )
+    students = [student for student, _ in candidates]
+    vectors = (np.asarray([vector for _, vector in candidates], dtype=np.float32)
+               if candidates else np.empty((0, 128), dtype=np.float32))
+    predictor = GenderPredictor(models, candidates) if predict_gender else GenderPredictor(models, [])
+    if not predict_gender:
+        predictor.method = "none"
+    batch_hashes = {}
+    batch_gallery = []
+    results = []
+    total = len(photo_requests)
+    next_report = 0.0
+    for done, (raw_path, hint_name) in enumerate(photo_requests, 1):
+        entry = {
+            "path": raw_path,
+            "status": "error",
+            "error": "",
+            "same_image": False,
+            "same_image_student": None,
+            "similar_face": False,
+            "duplicate": False,
+            "matched_student": None,
+            "similarity": 0.0,
+            "batch_duplicate_of": "",
+            "batch_duplicate_reason": "",
+            "batch_similarity": 0.0,
+            "predicted_gender": "",
+            "gender_confidence": 0.0,
+        }
+        try:
+            path = Path(raw_path)
+            if not path.is_file():
+                raise FaceError("图片文件不存在")
+            if path.stat().st_size > 20 * 1024 * 1024:
+                raise FaceError("图片过大")
+            raw_bytes = path.read_bytes()
+            norm_key = os.path.normcase(os.path.abspath(str(path)))
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+
+            same_candidates = []
+            seen_ids = set()
+            for st in students_by_norm.get(norm_key, []) + students_by_hash.get(digest, []):
+                sid = st.get("id")
+                if sid not in seen_ids:
+                    seen_ids.add(sid)
+                    same_candidates.append(st)
+            if same_candidates:
+                entry["same_image"] = True
+                entry["same_image_student"] = _pick_preferred_student(same_candidates, hint_name)
+
+            if digest in batch_hashes:
+                entry["batch_duplicate_of"] = batch_hashes[digest]
+                entry["batch_duplicate_reason"] = "same_image"
+                entry["batch_similarity"] = 1.0
+            else:
+                batch_hashes[digest] = raw_path
+
+            image, faces = encoder.detect(raw_bytes)
+            if faces is None or len(faces) == 0:
+                entry["status"] = "no_face"
+                entry["error"] = "未检测到人脸"
+            elif len(faces) > 1:
+                entry["status"] = "multi_face"
+                entry["error"] = "检测到多张人脸"
+            else:
+                face = faces[0]
+                if min(face[2:4]) < 24:
+                    raise FaceError("人脸过小")
+                aligned = encoder.recognizer.alignCrop(image, face)
+                vec = encoder.aligned_feature(aligned)
+                query = np.asarray(vec, dtype=np.float32)
+                if len(students) > 0:
+                    scores = vectors @ query
+                    best = int(np.argmax(scores))
+                    best_score = float(scores[best])
+                    if best_score >= MIN_SIMILARITY:
+                        # Prefer a same-name student within 0.05 of the top score.
+                        if hint_name:
+                            for idx_s, st in enumerate(students):
+                                if (str(st.get("name", "")).strip() == hint_name
+                                        and float(scores[idx_s]) >= MIN_SIMILARITY
+                                        and float(scores[idx_s]) >= best_score - 0.05):
+                                    best = idx_s
+                                    best_score = float(scores[idx_s])
+                                    break
+                        entry["similar_face"] = True
+                        entry["duplicate"] = True
+                        entry["matched_student"] = students[best]
+                        entry["similarity"] = round(best_score, 4)
+                if not entry["same_image"] and not entry["similar_face"] and not entry["batch_duplicate_of"] and batch_gallery:
+                    best_batch_path = ""
+                    best_batch_score = 0.0
+                    for prev_path, prev_vec in batch_gallery:
+                        score = float(prev_vec @ query)
+                        if score > best_batch_score:
+                            best_batch_score = score
+                            best_batch_path = prev_path
+                    if best_batch_score >= MIN_SIMILARITY:
+                        entry["batch_duplicate_of"] = best_batch_path
+                        entry["batch_duplicate_reason"] = "similar_face"
+                        entry["batch_similarity"] = round(best_batch_score, 4)
+                batch_gallery.append((raw_path, query))
+                if predict_gender and predictor.available:
+                    gender, conf = predictor.predict(image, face, query)
+                    entry["predicted_gender"] = gender
+                    entry["gender_confidence"] = round(conf, 4)
+                entry["status"] = "ok"
+        except FaceError as error:
+            entry["error"] = str(error)
+        except (OSError, cv2.error):
+            entry["error"] = "无法读取图片"
+        results.append(entry)
+        now = time.monotonic()
+        if done == 1 or done == total or now >= next_report:
+            emit({"phase": "analyze", "progress": done, "total": total})
+            next_report = now + 0.08
+    emit({
+        "done": True,
+        "gender_available": predictor.available,
+        "gender_method": predictor.method,
+        "indexed_count": len(students),
+        "results": results,
+    })
+    return None
+
+
 def main():
     cv2.setNumThreads(2)
     database, models = map(Path, sys.argv[1:3])
@@ -321,6 +579,14 @@ def main():
         return {"indexed": len(candidates), "skipped": skipped}
     if mode in ("live", "printed-photo"):
         return live(database, encoder, printed_photo=mode == "printed-photo")
+    if mode == "analyze-photos":
+        raw = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 16 * 1024 * 1024:
+            raise FaceError("未收到有效的图片分析请求")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise FaceError("无效的图片分析请求")
+        return analyze_photos(database, encoder, models, payload)
     image = sys.stdin.buffer.read(12 * 1024 * 1024 + 1)
     if not image or len(image) > 12 * 1024 * 1024:
         raise FaceError("未收到有效的摄像头照片")

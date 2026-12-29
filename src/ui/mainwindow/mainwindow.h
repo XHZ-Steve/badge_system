@@ -23,8 +23,6 @@ class QTableWidgetItem;
 class QComboBox;
 class QLineEdit;
 class QProcess;
-class QHttpServer;
-class RegistrationQrLink;
 class QPushButton;
 class QLabel;
 class QSpinBox;
@@ -45,6 +43,7 @@ class QSystemTrayIcon;
 class QToolButton;
 class QLockFile;
 class QKeyEvent;
+class AnimatedBadgePreviewLabel;
 class BadgeTransformPreview;
 class BadgeZoomOverlay;
 class CommandPalette;
@@ -71,9 +70,9 @@ protected:
 private slots:
     // 人员管理
     void onImport();
-    void onImportAccessControl();
     void onImportRoster();
     void onImportPhotos();
+    void onRelocatePhotoPaths();
     void onExportPhotoPackage();
     void onAdd();
     void onEdit();
@@ -85,6 +84,7 @@ private slots:
     void onExportExcel();
     void onExportDb();
     void onImportDb();
+    void onBackupManager();
     void onRestorePoints();
     void onUndoPersonnel();
     void onRedoPersonnel();
@@ -174,17 +174,28 @@ private slots:
     void refreshPrintTasks();
     void refreshChangeRequests();
     void updatePendingChangeIndicators(int count);
+    void updateTaskTabToolTips();
     void onApproveChangeRequest();
     void onRejectChangeRequest();
     void updateTaskPreview();   // 打印任务页: 当前选中任务的胸卡预览 (复用胸卡制作版面)
     void refreshSlaveList();
+    QString slaveDisplayName(const QString &slaveId, const QString &deviceName = QString()) const;
+    void openConnectedSlavesDialog();
+    void refreshConnectedSlavesDialog();
+    QTableWidget *activeTaskListTable() const;
     QVector<TaskProto::PrintTask> checkedPrintTasks(bool onlyPending) const;
+    QVector<TaskProto::PrintTask> selectedOrCheckedTasks(QTableWidget *table) const;
     void onListenToggled();
     void onPrintTaskFilterChanged();
     void onPrintSelectedTasks();
     void onMarkTasksFinished();
+    void onMarkTasksPickedUp();
+    void onUnmarkTasksPickedUp();
+    void onRevertTasksToPending();
     void onDeleteTasks();
     void onTaskTableContextMenu(const QPoint &pos);
+    void onPickupTableContextMenu(const QPoint &pos);
+    void onCompletedTableContextMenu(const QPoint &pos);
     void onRegTaskContextMenu(const QPoint &pos);
     void editPrintTaskStudent(const QString &taskKey, int focusField = -1);
     void locateProofImage(const QString &path);
@@ -196,6 +207,8 @@ private slots:
     void handleMasterSync(const QString &slaveId, const QJsonObject &msg);
     void processNextConflict();          // 冲突确认队列逐个弹窗
     void markTasksFinished(const QVector<TaskProto::PrintTask> &tasks, bool pushSlave);
+    void setTasksPickedUp(const QVector<TaskProto::PrintTask> &tasks, bool pickedUp, bool pushSlave);
+    void revertTasksToPending(const QVector<TaskProto::PrintTask> &tasks, bool pushSlave);
 
     // 从机-登记页
     void refreshRegClasses(const QString &department = QString());  // 向主机请求班级列表 (可按专业部过滤)
@@ -235,17 +248,14 @@ private:
     void registerCommands();
     void updateStatusBarItems();
     void scheduleFaceIndex();
-    void updateWebRegistration();
     void updateMobileRegistration();
     QJsonObject remotePricesJson() const;
     QJsonObject handleRemoteRegistration(const QJsonObject &fields, const QString &source, int *statusCode = nullptr);
-    void confirmWebRegistrationPayment();
+    void confirmPendingPayment();
     void refreshPendingPayments();
     QTableWidget *m_pendingPaymentTable = nullptr;
-    QHttpServer *m_webRegistration = nullptr;
     MobileRegistrationServer *m_mobileRegistration = nullptr;
     QByteArray m_registrationSecret;
-    RegistrationQrLink *m_webRegistrationLink = nullptr;
     QProcess *m_faceIndexProcess = nullptr;
     bool m_faceIndexPending = false;
     bool m_remoteFaceBusy = false;
@@ -268,7 +278,7 @@ private:
     QString m_boardingFilter() const; // 根据复选框返回""=全部, "走读", "住宿"
     // 上次使用的版面预设记忆
     QString readLastLayoutPreset() const;
-    void ensureDailyDatabaseBackup();
+    void ensureScheduledDatabaseBackup();
     void writeLastLayoutPreset(const QString &name) const;
     QJsonObject currentLayoutSettings(const QString &name = QString()) const;
     bool applyLayoutSettings(const QJsonObject &settings, QString *error = nullptr);
@@ -344,6 +354,10 @@ private:
     qint64 m_suppressSettingsSyncUntilMs = 0;
     QString m_databaseDir;   // 自定义数据库目录；按角色存放 students.db / slave.db
     QLineEdit *m_databaseDirEdit = nullptr;
+    int m_backupIntervalHours = 6;
+    int m_backupMaxSizeMb = 200;
+    QSpinBox *m_backupIntervalSpin = nullptr;
+    QSpinBox *m_backupMaxSizeSpin = nullptr;
     bool m_trayEnabled = true;
     bool m_closeToTray = true;
     bool m_autoStart = false;
@@ -492,25 +506,35 @@ private:
     QLabel *m_localIpLabel = nullptr;
     QPushButton *m_listenBtn = nullptr;
     QLabel *m_serverStateLabel = nullptr;
-    QListWidget *m_slaveList = nullptr;
+    QPushButton *m_connectedSlavesBtn = nullptr;
+    QPointer<QDialog> m_connectedSlavesDialog;
+    QTableWidget *m_connectedSlavesTable = nullptr;
+    QLabel *m_connectedSlavesEmptyLabel = nullptr;
+    QMap<QString, QString> m_slaveAliases;
     QPushButton *m_btnBoardingAll = nullptr;
     QPushButton *m_btnBoardingDay = nullptr;
     QPushButton *m_btnBoardingBoard = nullptr;
+    QLabel *m_taskStatusLabel = nullptr;
     QComboBox *m_taskStatusCombo = nullptr;
     QComboBox *m_taskReasonCombo = nullptr;
     QLineEdit *m_taskSearchEdit = nullptr;
     QTableWidget *m_taskTable = nullptr;
+    QTableWidget *m_pickupTable = nullptr;
+    QTableWidget *m_completedTable = nullptr;
     QTabWidget *m_taskListsTabs = nullptr;
     QLabel *m_taskTabDot = nullptr;
     QTableWidget *m_changeRequestTable = nullptr;
     QLabel *m_changeRequestBadge = nullptr;
     QPushButton *m_approveChangeBtn = nullptr;
     QPushButton *m_rejectChangeBtn = nullptr;
-    QLabel *m_taskPreviewLabel = nullptr;   // 打印任务页右侧胸卡预览 (复用胸卡制作版面)
+    AnimatedBadgePreviewLabel *m_taskPreviewLabel = nullptr;   // 打印任务页右侧胸卡预览 (复用胸卡制作版面)
     QPushButton *m_printTasksBtn = nullptr;
     QPushButton *m_selAllBtn = nullptr;
     QPushButton *m_selNoneBtn = nullptr;
     QPushButton *m_markDoneBtn = nullptr;
+    QPushButton *m_markPickedUpBtn = nullptr;
+    QPushButton *m_revertToMakeBtn = nullptr;
+    QPushButton *m_unmarkPickedUpBtn = nullptr;
     QPushButton *m_delTaskBtn = nullptr;
 
     // 从机: 登记页 (Tab 索引 3)

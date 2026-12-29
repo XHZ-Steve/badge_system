@@ -30,8 +30,17 @@ public:
     void approvePendingSlave(const QString &pendingId);
     void rejectPendingSlave(const QString &pendingId, const QString &reason = QString());
 
+    struct ConnectedSlave {
+        QString slaveId;
+        QString slaveName;
+        QString peer;
+        QString connectedAt;
+    };
+
     QStringList connectedSlaveNames() const;
+    QVector<ConnectedSlave> connectedSlaves() const;
     QString slaveName(const QString &slaveId) const;  // 显示名, 未知返回空
+    bool kickSlave(const QString &slaveId, const QString &reason = QString());
     bool pushToSlave(const QString &slaveId, const QJsonObject &msg); // 未在线返回 false
     QPointer<QTcpSocket> slaveConnection(const QString &slaveId) const { return m_byId.value(slaveId); }
     void broadcast(const QJsonObject &msg);
@@ -77,6 +86,7 @@ private:
     QHash<QTcpSocket*, QString> m_ids;        // 已注册 slaveId (未发 hello 为空)
     QHash<QTcpSocket*, QString> m_names;
     QHash<QTcpSocket*, qint64> m_connectedAt; // 未注册超时踢除用
+    QHash<QTcpSocket*, QString> m_connectedAtStr; // 显示用接入时间
     QHash<QTcpSocket*, qint64> m_lastSeen;    // 保活判定
     QMap<QString, QTcpSocket*> m_byId;        // slaveId -> socket
     QTimer m_pingTimer;
